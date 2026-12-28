@@ -7,7 +7,7 @@
            -Undo <that csv> puts it all back. Needs admin for HKLM entries, services and most tasks.
 .EXAMPLE   .\Set-Startup.ps1 -Startup 'Steam','Discord' -Service 'AdobeARMservice' -Task '\GoogleUpdateTaskMachineUA'
 .EXAMPLE   .\Set-Startup.ps1 -Startup 'Discord' -Apply
-.EXAMPLE   .\Set-Startup.ps1 -Undo 'E:\scanme\output\startup-changes-2026-12-23_10-00.csv'
+.EXAMPLE   .\Set-Startup.ps1 -Undo 'C:\tidyshield\output\startup-changes-2026-12-23_10-00.csv'
 #>
 [CmdletBinding()]
 param([string[]]$Startup, [string[]]$Service, [string[]]$Task, [switch]$Apply, [string]$Undo, [string]$OutDir)

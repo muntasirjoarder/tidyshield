@@ -15,18 +15,20 @@ $bk = Join-Path (Resolve-Path $OutDir).Path "backup-$(Get-Date -Format 'yyyy-MM-
 New-Item -ItemType Directory -Path $bk -Force | Out-Null
 
 # 1. restore point: the one rollback that covers registry and system files
-Enable-ComputerRestore -Drive "$env:SystemDrive\"
-# cap shadow storage through CIM, not vssadmin.exe (the scan flags vssadmin runs in Prefetch)
-$vol = Get-CimInstance Win32_Volume -Filter "DriveLetter='$env:SystemDrive'"
-$ss  = Get-CimInstance Win32_ShadowStorage | Where-Object { $_.Volume.DeviceID -eq $vol.DeviceID }
-if ($ss -and $ss.MaxSpace -gt $ShadowMaxBytes) { Set-CimInstance -InputObject $ss -Property @{ MaxSpace = $ShadowMaxBytes } }
-$beforeRp = @(Get-ComputerRestorePoint).Count
-Checkpoint-Computer -Description 'Before security hardening (pc-security-scan)' -RestorePointType MODIFY_SETTINGS -WarningAction SilentlyContinue
-$rp = Get-ComputerRestorePoint | Select-Object -Last 1
-# Windows creates at most one restore point per 24 h and only warns, so report what actually exists
-if (@(Get-ComputerRestorePoint).Count -gt $beforeRp) { "restore point: #$($rp.SequenceNumber) created" }
-elseif ($rp) { "restore point: none created (24 h limit); latest is #$($rp.SequenceNumber) from $($rp.ConvertToDateTime($rp.CreationTime))" }
-else { Write-Warning 'No restore point exists - System Protection may be off by policy.' }
+try {   # off by policy, or not part of this Windows: the exports below are still made
+    Enable-ComputerRestore -Drive "$env:SystemDrive\"
+    # cap shadow storage through CIM, not vssadmin.exe (the scan flags vssadmin runs in Prefetch)
+    $vol = Get-CimInstance Win32_Volume -Filter "DriveLetter='$env:SystemDrive'"
+    $ss  = Get-CimInstance Win32_ShadowStorage | Where-Object { $_.Volume.DeviceID -eq $vol.DeviceID }
+    if ($ss -and $ss.MaxSpace -gt $ShadowMaxBytes) { Set-CimInstance -InputObject $ss -Property @{ MaxSpace = $ShadowMaxBytes } }
+    $beforeRp = @(Get-ComputerRestorePoint).Count
+    Checkpoint-Computer -Description 'Before security hardening (pc-security-scan)' -RestorePointType MODIFY_SETTINGS -WarningAction SilentlyContinue
+    $rp = Get-ComputerRestorePoint | Select-Object -Last 1
+    # Windows creates at most one restore point per 24 h and only warns, so report what actually exists
+    if (@(Get-ComputerRestorePoint).Count -gt $beforeRp) { "restore point: #$($rp.SequenceNumber) created" }
+    elseif ($rp) { "restore point: none created (24 h limit); latest is #$($rp.SequenceNumber) from $($rp.ConvertToDateTime($rp.CreationTime))" }
+    else { Write-Warning 'No restore point exists - System Protection may be off by policy.' }
+} catch { Write-Warning "No restore point: $($_.Exception.Message)" }
 
 # 2. policies and settings
 netsh advfirewall export "$bk\firewall.wfw" | Out-Null

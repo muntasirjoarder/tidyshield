@@ -36,6 +36,8 @@ Copy this checklist into the conversation and tick it off:
 - [ ] 9 Verify      re-run 1-2; report before -> after, what is left and why
 ```
 
+Steps 4-8 can also be done by the user in `scripts/Show-Dashboard.ps1` (except uninstalling, which stays manual there).
+
 Step notes:
 - **3** Confirm before labelling: `Test-Path` an app's exe before trusting its CVEs; read an unknown app's
   uninstall entry (Publisher, URLInfoAbout); check a process's parent and times. Tell the user how many
@@ -63,6 +65,8 @@ Step notes:
 | Set-Hardening.ps1 | reports items; `-Apply` fixes and re-checks them | with -Apply |
 | Update-Apps.ps1 | winget upgrades one at a time, user-scope retry, log | with -Apply |
 | Uninstall-Apps.ps1 | per-installer silent uninstall, verify, remove leftovers (folder only when safe) | with -Apply |
+| Runbook.ps1 | writes `output\Manual-Fix-Runbook-<PC>.md`: steps for this PC for what the scripts cannot fix | no |
+| Show-Dashboard.ps1 | window with everything to fix, ongoing and done; Apply all / Apply selected (backup first), manual steps with progress. The user clicks it, never you; `-SelfTest` checks it | when the user applies |
 | AsUser.ps1 | shared helper: run a command non-elevated via a temporary limited-rights task | - |
 
 Rollback: restore point (`rstrui.exe`), `netsh advfirewall import <backup>\firewall.wfw`,

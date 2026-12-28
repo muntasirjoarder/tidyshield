@@ -16,8 +16,8 @@ $common = '--exact --silent --accept-package-agreements --accept-source-agreemen
 
 # what winget currently offers, by id
 $pending = @{}
-foreach ($l in (winget upgrade --include-unknown --accept-source-agreements --disable-interactivity 2>$null)) {
-    foreach ($i in $Id) { if ($l -match "\s$([regex]::Escape($i))\s+(\S.*?)\s+(\S+)\s+winget\s*$") { $pending[$i] = "$($Matches[1]) -> $($Matches[2])" } }
+foreach ($l in (winget upgrade --source winget --include-unknown --accept-source-agreements --disable-interactivity 2>$null)) {
+    foreach ($i in $Id) { if ($l -match "\s$([regex]::Escape($i))\s+(\S.*?)\s+(\S+)(?:\s+winget)?\s*$") { $pending[$i] = "$($Matches[1]) -> $($Matches[2])" } }
 }
 foreach ($i in $Id) {
     if (-not $pending.ContainsKey($i)) {
@@ -28,17 +28,17 @@ foreach ($i in $Id) {
     if (-not $Apply) { '{0,-42} {1}' -f $i, $pending[$i]; continue }
     $out = Join-Path $env:TEMP "pss-wg-$([guid]::NewGuid().ToString('N')).txt"
     # winget skips packages whose installed version it cannot read unless told otherwise
-    $flags = $common; if ($pending[$i] -match '^Unknown') { $flags += ' --include-unknown' }
+    $flags = "$common --include-unknown"
     try {
         $p = Start-Process winget.exe -ArgumentList "upgrade --id $i $flags" -NoNewWindow -PassThru -RedirectStandardOutput $out
         $null = $p.Handle   # makes ExitCode available
         if (-not $p.WaitForExit($TimeoutSec * 1000)) { Log "TIMEOUT $i after $TimeoutSec s (PID $($p.Id) left running)"; continue }
         $text = (Get-Content -LiteralPath $out -ErrorAction SilentlyContinue | Where-Object { $_ -match '\w' -and $_ -notmatch '^\s*[-\\|/]\s*$' } | Select-Object -Last 2) -join ' / '
-        if ($isAdmin -and $text -match '(?i)administrator|user scope') {
+        if ($isAdmin -and ($p.ExitCode -eq -1978335146 -or $text -match '(?i)administrator|user scope')) {
             Log "      $i : user-scope package, retrying without admin rights"
             $text = Invoke-AsUser "winget upgrade --id $i $flags" $TimeoutSec
         }
-        Log ('{0,-5} {1} ({2}) : {3}' -f $(if ($p.ExitCode -eq 0 -or $text -match 'Successfully installed') { 'OK' } else { 'FAIL' }), $i, $pending[$i], $text)
+        Log ('{0,-5} {1} ({2}) : {3}' -f $(if ($p.ExitCode -eq 0 -or $text -match 'Successfully installed|EXIT=0\b') { 'OK' } else { 'FAIL' }), $i, $pending[$i], $text)
     } finally { Remove-Item -LiteralPath $out -Force -ErrorAction SilentlyContinue }
 }
 if ($Apply) { "Log: $log" }
