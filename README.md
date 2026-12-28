@@ -48,6 +48,7 @@ The results shown are made up, and real scans take a few minutes.</em></p>
 | **Signed** | Not yet, so [Windows warns you](#windows-or-your-antivirus-warns-you) |
 | **Replaces antivirus** | No. Keep yours on |
 | **Built with** | C#, PowerShell, HTML and JavaScript |
+| **AI use** | Developed with the help of [Claude](https://claude.com/claude-code), an AI assistant. The maintainer decides what goes in, and all the code is here for anyone to check. The app itself contains no AI |
 
 ## Is it safe?
 
