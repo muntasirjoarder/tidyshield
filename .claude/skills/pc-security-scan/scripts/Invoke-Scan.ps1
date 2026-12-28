@@ -2,7 +2,7 @@
 <#
 .SYNOPSIS  Runs pc_attack_surface_scan.ps1 with the NVD key from the user's environment and prints the report paths.
 .EXAMPLE   .\Invoke-Scan.ps1
-.EXAMPLE   .\Invoke-Scan.ps1 -SkipCveLookup      # offline, faster
+.EXAMPLE   .\Invoke-Scan.ps1 -SkipCveLookup      # no CVE lookup, faster (winget still goes online)
 #>
 [CmdletBinding()]
 param([string]$ScanScript, [string]$OutDir, [switch]$SkipCveLookup)

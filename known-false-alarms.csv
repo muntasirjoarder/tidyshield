@@ -1,0 +1,7 @@
+Fingerprint,Reason
+9d2b42039e169086793b699919d69abf07af5b5dfca81b5a8ad41bf440cf9c08,"Claude Code shell launcher: checks a signed handover file, then runs the command as a separate script that Windows logs and this scan judges on its own"
+62ff09f1e543b7b93861a408bc9ecb4c676c21f19e99078629bbb554019e3136,"Claude Code shell launcher, earlier version"
+47fe5d31505c7b8e6b2fbf05410d9c6b1d8c74c82047f8bc15f297d3c07c8c83,"Claude Code command parser: reads a command and reports its structure for the permission check; does not run it"
+aa5dc28c92e3fb11e567fe1c554f44ad5bb98e6b724638b58241e01992a4e608,"Claude Code command parser, earlier version"
+7f88bf00df27ffd7eb3ac377e13597e2198bd6b38a263b0e59e3d98f079362ef,"Claude Code command parser, inner part logged on its own"
+a9218b09760e288f1aad3c58b4030431d80c8ab21f570a40920a6914bea6da27,"Claude Code command parser, inner part, earlier version"

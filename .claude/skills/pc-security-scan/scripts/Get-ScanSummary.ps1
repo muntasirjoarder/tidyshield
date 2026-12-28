@@ -1,7 +1,7 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS  Read-only. Summarises the newest scan in output\ and compares it with the previous run:
-           severity counts, High/Medium by technique, High/Medium details, failing hardening checks, unused apps.
+           severity counts, High/Medium by technique, High/Medium details, the to-do list, failing hardening checks, unused apps.
 .EXAMPLE   .\Get-ScanSummary.ps1
 #>
 [CmdletBinding()]
@@ -20,6 +20,12 @@ function Limit([string]$s, [int]$n) { $s = $s -replace '\s+', ' '; if ($s.Length
 
 "== Latest:   $($runs[0].Name)  -> $($new.Count) findings ($(Format-Sev $new))"
 if ($old) { "== Previous: $($runs[1].Name)  -> $($old.Count) findings ($(Format-Sev $old))" }
+$exPath = "$stem-excluded.csv"
+if (Test-Path -LiteralPath $exPath) {
+    $ex = @(Import-Csv -LiteralPath $exPath)
+    "== Excluded as known false alarms: $(($ex | Measure-Object Times -Sum).Sum) in $($ex.Count) group(s) (exact fingerprints, see TRIAGE.md)"
+    $ex | ForEach-Object { '  {0,4}x [would be {1}] {2} | {3}' -f $_.Times, $_.WouldBe, $_.Technique, (Limit $_.Reason 90) }
+}
 
 "`n== High/Medium by technique$(if ($old) { ' (previous -> latest)' })"
 $hmNew = Select-HM $new; $hmOld = Select-HM $old
@@ -33,8 +39,19 @@ $psRx = 'T1059\.001 Suspicious PowerShell'
 $hmNew | Where-Object Technique -match $psRx | Group-Object { Limit $_.Detail 70 } | Sort-Object Count -Descending | ForEach-Object { '  {0,3}x script block: {1}' -f $_.Count, $_.Name }
 $hmNew | Where-Object Technique -notmatch $psRx | ForEach-Object { '  [{0}] {1} | {2} | {3}' -f $_.Severity, $_.Technique, (Limit $_.Item 90), (Limit $_.Detail 200) }
 
+$todoPath = "$stem-todo.csv"
+if (Test-Path -LiteralPath $todoPath) {
+    $todo = @(Import-Csv -LiteralPath $todoPath)
+    "`n== To-do: $(($todo | Group-Object Priority | Sort-Object { @{ Must = 0; Should = 1; Optional = 2 }[$_.Name] } | ForEach-Object { "$($_.Name) $($_.Count)" }) -join ', ')"
+    $todo | ForEach-Object { '  {0,-8} {1,-8} {2} | now: {3}' -f $_.Priority, $_.Area, $_.Task, (Limit $_.Now 90) }
+}
+$hPath = "$stem-hardening.csv"
 $htmlPath = "$stem.html"
-if (Test-Path -LiteralPath $htmlPath) {
+if (Test-Path -LiteralPath $hPath) {
+    "`n== Hardening checks not passing"
+    Import-Csv -LiteralPath $hPath | Where-Object Status -ne 'Pass' | ForEach-Object { '  {0,-8} {1,-7} {2} | {3} | fix: {4}' -f $_.Priority, $_.Status, $_.Control, (Limit $_.Current 80), (Limit $_.Fix 110) }
+} elseif (Test-Path -LiteralPath $htmlPath) {
+    # reports from before the hardening CSV existed
     $html = Get-Content -LiteralPath $htmlPath -Raw
     $i = $html.IndexOf('id="hardening"')
     if ($i -ge 0) {

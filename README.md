@@ -1,44 +1,52 @@
 # scanme: Windows PC security scan and space/speed tools
 
-PowerShell tools that check a Windows 10/11 PC for signs of compromise, weak settings and vulnerable apps,
-and find what fills the disk and slows the PC down. The reports change nothing on your PC. Fixes are
-separate scripts that do nothing until you name exactly what to change.
+PowerShell tools for a Windows 10/11 PC. They check it for signs of compromise, weak settings and apps with known
+vulnerabilities. They watch its network traffic for malware "calling home". They also find what fills the disk and
+slows the PC down.
+
+The reports are read-only. The fixes are separate scripts, and they change nothing until you name exactly what to
+change.
 
 There are two ways to use them:
 
-- **On their own**: run the scripts in PowerShell. No other software needed.
+- **On their own**: run the scripts in PowerShell. You don't need any other software. The [runbook](#runbook)
+  below walks you through it.
 - **With [Claude Code](https://claude.com/claude-code)**: two skills in `.claude/skills` let Claude run the
-  reports, explain them in plain words and, after you approve each list, apply the fixes.
+  reports and explain them in plain words. After you approve each list of changes, Claude applies the fixes.
 
 ## What's in here
 
 | Tool | What it does | Changes your PC |
 |---|---|---|
-| `pc_attack_surface_scan.ps1` | Compromise and hardening scan mapped to MITRE ATT&CK. Checks persistence, credential theft, remote access, defence evasion and more; audits Windows hardening; looks up known vulnerabilities (CVEs) for installed app versions in NIST NVD, CISA's exploited list and FIRST EPSS; lists pending updates and apps unused for 90+ days. | No |
-| `pc_beacon_monitor.ps1` | Watches outbound connections for hours or days and flags malware-style "phone home" traffic (regular timing, raw IPs, odd ports, tunnel domains, unsigned programs). | No |
-| `.claude/skills/pc-security-scan` | Claude Code skill plus scripts: run the scan, summarise it, back up, apply hardening, update or uninstall apps. | Only with `-Apply` |
-| `.claude/skills/pc-space-speed` | Claude Code skill plus scripts: disk space, boot and startup load, heat and throttling, disk health, unexpected shutdowns; clean caches, turn off startup items, move dev caches to another drive. | Only with `-Apply` |
+| `pc_attack_surface_scan.ps1` | Compromise and hardening scan, mapped to MITRE ATT&CK. Covers persistence, credential theft, remote access, defence evasion and more. Audits Windows hardening and checks known apps' settings. Looks up known vulnerabilities (CVEs) for your installed app versions in NIST NVD, CISA's exploited list and FIRST EPSS. Lists pending updates and apps unused for 90+ days. | No |
+| `pc_beacon_monitor.ps1` | Watches outbound connections for hours or days and flags malware-style "phone home" traffic: regular timing, raw IP addresses, odd ports, tunnel domains, unsigned programs. | No |
+| `.claude/skills/pc-security-scan` | Claude Code skill plus scripts. They summarise the scan, take a backup, apply hardening, and update or uninstall apps. | Only with `-Apply` |
+| `.claude/skills/pc-space-speed` | Claude Code skill plus scripts. The reports cover disk space, boot and startup load, heat and throttling, disk health and unexpected shutdowns. The fixes clean caches, turn off startup items and move dev caches to another drive. | Only with `-Apply` |
 
 ## Privacy and network use
 
-- The scanner goes online only for the vulnerability lookup. It sends product names and version numbers to
-  `nvd.nist.gov` and `api.first.org` and downloads CISA's Known Exploited Vulnerabilities list. Use
-  `-SkipCveLookup` to run fully offline. Nothing else is uploaded.
-- The beacon monitor sends nothing anywhere. It only does reverse-DNS lookups of IPs your PC already talks
+- **The scanner goes online only for the vulnerability lookup and the winget check.** The lookup sends product
+  names and version numbers to `nvd.nist.gov` and `api.first.org`, and downloads CISA's Known Exploited
+  Vulnerabilities list. The winget check may refresh winget's package list from Microsoft. Nothing else is
+  uploaded. Use `-SkipCveLookup -SkipWinget` to run fully offline.
+- **The beacon monitor sends nothing anywhere.** It only does reverse-DNS lookups of IPs your PC already talks
   to, and `-NoReverseDns` turns those off.
 - **Your reports describe your PC's weak points.** Keep them private: don't post them, and don't save them in a
   synced folder (OneDrive Desktop, Dropbox). `output/` is git-ignored so they can't be committed by mistake.
 
 ## Requirements
 
-- Windows 10 or 11 with Windows PowerShell 5.1 (built into Windows). Run the scripts with `powershell.exe`.
-- An **elevated** PowerShell (Run as administrator) for full coverage: event logs, Prefetch, drivers and boot
+- Windows 10 or 11, with Windows PowerShell 5.1 (built into Windows).
+- An **elevated** PowerShell (Run as administrator) for full coverage. Event logs, Prefetch, drivers and boot
   times need admin. Without it the tools still run but skip those checks.
-- Optional: [winget](https://learn.microsoft.com/windows/package-manager/winget/) (the "App Installer" app) for the
-  pending-updates list and app updates.
-- Optional: a free [NVD API key](https://nvd.nist.gov/developers/request-an-api-key) (CVE lookups are about 10×
-  faster with one).
-- Optional: [Sysmon](https://learn.microsoft.com/sysinternals/downloads/sysmon) adds exact connection and DNS records to the beacon monitor (for whatever its settings file logs).
+- Optional: [winget](https://learn.microsoft.com/windows/package-manager/winget/), from the "App Installer" app,
+  for the pending-updates list and app updates.
+- Optional: a free [NVD API key](https://nvd.nist.gov/developers/request-an-api-key). CVE lookups are about 10×
+  faster with one.
+- Optional: Sysmon, which adds exact connection and DNS records to the beacon monitor (for whatever its settings
+  file logs). On recent Windows 11 builds it is built in: turn on the **Sysmon** optional feature, then run
+  `sysmon -i <config.xml>`. Otherwise use the
+  [Sysinternals download](https://learn.microsoft.com/sysinternals/downloads/sysmon).
 - Optional: Claude Code, for the skills.
 
 ## Download
@@ -51,107 +59,340 @@ cd scanme
 ```
 
 Or click **Code > Download ZIP** on GitHub and extract it. Windows marks files from a ZIP as downloaded from
-the internet. After reading the scripts, you can clear that mark:
+the internet. Once you've read the scripts, you can clear that mark:
 
 ```powershell
 Get-ChildItem -Recurse -File | Unblock-File
 ```
 
-## Quick start: security scan
+## Runbook
 
-1. Open PowerShell as administrator (Start > type `PowerShell` > **Run as administrator**) and go to the folder:
+Each run starts with the same setup. After that, run the tool you need:
+
+| Run | Tool | Time | Main output |
+|---|---|---|---|
+| 1 | Security scan | 3-5 min with an NVD key, longer without | `AttackSurface-<PC>-<time>.html` |
+| 2 | Beacon monitor | 24 h by default (include a night) | `Beacon-Report-<PC>-<time>.html` |
+| 3 | Space and speed reports | a few minutes each | `space-<time>.txt`, `system-<time>.txt` |
+| 4 | Fixes (optional) | depends on what you choose | logs and backups in `output\` |
+
+All reports go to the `output\` folder in the repo, except where noted. Each tool also prints a short summary in
+the PowerShell window. The two HTML reports open in your browser when they're ready.
+
+### Setup (each time)
+
+1. Open PowerShell as administrator: Start > type `PowerShell` > **Run as administrator**.
+2. Go to the folder and allow scripts for this window only (your system setting doesn't change):
 
    ```powershell
    cd C:\path\to\scanme
+   Set-ExecutionPolicy -Scope Process Bypass
    ```
 
-2. Optional, once: save your NVD API key as a user environment variable. The scanner reads `NVD_API_KEY`.
-   Then open a new PowerShell window so it sees the variable.
+3. **Once only, optional:** save your NVD API key as a user environment variable. Then open a new PowerShell window
+   so it sees the variable.
 
    ```powershell
    [Environment]::SetEnvironmentVariable('NVD_API_KEY', (Read-Host 'NVD API key'), 'User')
    ```
 
-   Never commit the key. If you keep a copy in a `.env` file in this folder, it is git-ignored; the scripts read the
-   environment variable, not the file.
+   The scanner reads `NVD_API_KEY`. Never commit the key. If you keep a copy in a `.env` file in this folder, it is
+   git-ignored, but the scripts don't read it: they read only the environment variable.
 
-3. Run the scan. It takes a few minutes.
+### Run 1: Security scan
 
-   ```powershell
-   powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\pc_attack_surface_scan.ps1
-   ```
+```powershell
+.\pc_attack_surface_scan.ps1
+```
 
-   `-ExecutionPolicy Bypass` applies only to this one run; your system setting doesn't change.
+At the end, the window shows:
+- the hardening score and its to-do counts (Must do, Should do, Optional), with each Must do item
+- how many apps have not been used for 90+ days
+- the number of High, Medium and Low items flagged for review, with the High and Medium counts for each attack stage
+- the apps with known vulnerabilities
 
-4. Open the reports in `output\`:
+Then the HTML report opens.
 
-   | File | Contents |
-   |---|---|
-   | `AttackSurface-<PC>-<time>.html` | The main report: findings by severity and ATT&CK tactic, hardening checks, what to do |
-   | `AttackSurface-<PC>-<time>-findings.csv` | All findings |
-   | `AttackSurface-<PC>-<time>-apps.csv` | Installed apps, versions, last used |
-   | `AttackSurface-<PC>-<time>-cves.csv` | Known vulnerabilities per app, with the first fixed version |
-   | `App-Hardening-Guide-<PC>-<time>.md` | Hardening steps for the apps you actually have |
+**What it produces** (in `output\`):
 
-   A finding is a lead to check, not proof of compromise. Developer tools, admin tools and your own scripts can
-   look like attacker activity.
+| File | Contents |
+|---|---|
+| `AttackSurface-<PC>-<time>.html` | The main report (sections below) |
+| `AttackSurface-<PC>-<time>-findings.csv` | Every finding: Severity, Tactic, Technique, Item, Detail, Action, Fingerprint |
+| `AttackSurface-<PC>-<time>-excluded.csv` | Known false alarms that were excluded (only when there are any): Times, WouldBe, Technique, Item, Reason, Fingerprint |
+| `AttackSurface-<PC>-<time>-apps.csv` | Settings checks for known apps (browsers, Office, Java, ...) and apps not used in 90+ days: App, Setting, Status, Current, Fix |
+| `AttackSurface-<PC>-<time>-cves.csv` | Known vulnerabilities in your app versions: CVE, CVSS, Exploited (CISA), Ransomware, EPSS, FixedIn, vendor action, link |
+| `AttackSurface-<PC>-<time>-todo.csv` | The to-do list: Priority, Area, Task, Now, How |
+| `AttackSurface-<PC>-<time>-hardening.csv` | Every Windows check: Priority, Status, Control, Current, Fix, Counters |
+| `AttackSurface-<PC>-<time>-baseline.csv` | Every setting in Microsoft's security baselines compared with this PC (only when a baseline is downloaded): Result, Set, Area, Setting, Baseline, Now, Product |
+| `App-Hardening-Guide-<PC>-<time>.md` | A tick-box hardening checklist for the apps you actually have |
 
-Useful options:
+**What's in the HTML report:**
+
+| Section | Shows |
+|---|---|
+| Summary | The **hardening score** (0-100, higher is better) and a strip with one block per Windows check: solid = done, striped = partly done, outlined = to do. Below it: how many to-do items are in each priority, and how many apps are unused. |
+| To-do | Everything worth changing, grouped **Must do** (basic protection, do first), **Should do** (strong extra protection) and **Optional** (extra depth or visibility). Each item says what it is now and how to fix it. You can tick items off; ticks are kept in your browser only. |
+| Unused apps | Apps with no recorded run in 90+ days, biggest first, marked when they also have an update or published flaws. |
+| Windows checks | Every Windows check with its priority, marked Pass, Fail (to do), Warn (partly done) or Unknown, with how to fix it. Below them: Windows updates still waiting, and the settings that differ from Microsoft's security baselines. |
+| App settings | Settings checks for known apps, and pending winget updates. |
+| App flaws | CVEs matched to your exact versions. **Exploited = YES** means attackers use it now (CISA KEV). EPSS is the chance it will be exploited in the next 30 days. The table also shows the version that fixes each one. |
+| Things to review | Activity the scan flagged, by attack stage (ATT&CK tactic): severity, technique, what was found (path, signer, time, SHA256) and what to check. Known false alarms are listed at the end, under "Excluded". |
+| App guide | Hardening steps for the apps found on this PC. |
+| Going further | Follow-up checks: Defender Offline scan, Autoruns, a second scanner, the beacon monitor. |
+| Raw data | Everything collected, grouped by tactic. Password, cookie and secret files are only located: their contents are never in the report. |
+
+**How to read it:**
+- **Start with the to-do list, Must do first.** The score counts each Windows check by priority: Must do 3, Should do 2,
+  Optional 1, and partly done counts half. The Microsoft baseline comparison is listed but not scored.
+- **A flagged item is a lead to check, not proof of compromise.** For each High, then each Medium, ask:
+  - Is the path software you installed?
+  - Is it signed by the vendor you expect?
+  - Does the time match something you did?
+- **Your own activity gets flagged.** Developer and admin tools, your own scripts and PowerShell sessions
+  (including this scan) can look like attacker activity.
+- **Search a file's SHA256 on virustotal.com before deleting anything.**
+- **Fix vulnerabilities with Exploited = YES and High severity first**, usually by updating the app.
+
+**Known false alarms:**
+
+Some findings come from normal software. The scan moves them to the "Excluded" list at the end of the findings, with
+the reason and how many times each one matched. Nothing is deleted. A finding is excluded only when its exact
+fingerprint (a SHA-256 hash of the whole item) is on a list:
+- `known-false-alarms.csv` ships with the scanner. It holds the wrapper scripts Claude Code uses to run PowerShell
+  commands. Windows marks those wrappers as suspicious. The commands they run are logged separately and still judged.
+- Scripts in this repo are excluded when the logged script is exactly the file on disk.
+- `known-false-alarms.local.csv` is your own list, in the same folder (git ignores it). Add a finding only after you
+  have checked it. Copy its `Fingerprint` from the findings CSV and add a reason:
+
+  ```
+  Fingerprint,Reason
+  <64-character fingerprint>,my password manager's browser extension
+  ```
+
+Text patterns aren't used, because malware can copy a pattern. If anything in an excluded item changes, it no
+longer matches and is reported again. Findings whose text includes a time or a process ID get a new fingerprint
+every run, so they can't be excluded this way.
+
+Programs and Windows-flagged PowerShell scripts started by Claude Code (a `claude.exe` signed by Anthropic) are
+not excluded. They are lowered to Low and labelled "started by Claude Code", because Claude Code can be led into
+running a harmful command. For a script whose process has already exited, the scanner traces it through the Security
+log's process-start events (4688). That needs an elevated scan with process auditing on, otherwise the script stays High.
+
+**Compare with Microsoft's security baselines (optional):**
+
+Microsoft publishes the settings it recommends for each Windows version, for Edge and for Microsoft 365 Apps. To
+have the scan compare every one of them with your PC:
+1. Check your version: Settings > System > About > Version (for example 25H2).
+2. Open Microsoft's [Security Compliance Toolkit](https://www.microsoft.com/en-us/download/details.aspx?id=55319)
+   and download `Windows 11 v<version> Security Baseline.zip`. If you want them too, download the newest
+   `Microsoft Edge v<version> Security Baseline.zip` and `Microsoft 365 Apps for Enterprise <version>.zip`.
+3. Extract each zip into its own folder inside a `baselines` folder next to the scanner (git ignores it). Then run
+   the scan elevated.
+
+The scan picks the Windows baseline that matches your version (or the newest one), the newest Edge baseline, and
+the Microsoft 365 Apps baseline only when Office is installed. Each gets its own check and its own rows (column
+Product) in the table and the CSV. The Microsoft 365 Apps baseline requires signed macros and blocks opening and
+saving Word, Excel and PowerPoint 97-2003 files (`.doc`, `.xls`, `.ppt`): that can stop your own macros or old
+files working.
+
+The scan only reads the baseline's files; it never applies them. It skips the parts that can't apply to your PC:
+Defender settings when another antivirus is active, Credential Guard on Pro and Home. It accepts the two settings
+Microsoft relaxes for PCs that aren't in a company domain. Results:
+- **Match**: same as the baseline.
+- **Differs**: set to another value.
+- **Not set**: no policy, so Windows' own default applies. That is often, but not always, the same value.
+
+The baseline is written for managed business PCs. Some settings block things a home PC may need (for example
+network access for local accounts, or remote help). Change only what suits how you use the PC, after a backup.
+The scan reports Windows updates still waiting from Windows Update's own last check, so it doesn't go online for it.
+
+**Compare with the previous scan:**
+
+```powershell
+.\.claude\skills\pc-security-scan\scripts\Get-ScanSummary.ps1
+```
+
+It prints severity counts, which techniques went up or down since the last run, the High and Medium details,
+failing hardening checks and apps not used in 90+ days.
+
+**Scanner options:**
 
 | Option | Effect |
 |---|---|
 | `-RecentDays 90` | Look further back for new files and events (default 30) |
-| `-SkipCveLookup` | No vulnerability lookup; fully offline and faster |
+| `-SkipCveLookup` | No vulnerability lookup; faster. Add `-SkipWinget` to run fully offline |
 | `-CveLookupAllApps` | Also try to match every other installed app to NVD (slow without a key) |
 | `-SkipFileScan`, `-SkipEventLogs`, `-SkipWinget` | Skip the slower parts |
 | `-OutDir <folder>` | Write the reports somewhere else |
 | `-NvdApiKey <key>` | Use a key without the environment variable (it then shows in your shell history) |
 
-## Beacon monitor
-
-Run it for at least a day that includes a night when the PC is idle:
+### Run 2: Beacon monitor
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\pc_beacon_monitor.ps1 -OutDir .\output
+.\pc_beacon_monitor.ps1 -OutDir .\output
 ```
 
-- Default: 24 hours, a sample every 5 seconds. Change with `-Hours 48 -IntervalSeconds 3`.
-- It keeps the PC awake while it runs (`-NoKeepAwake` to allow sleep). Press **Ctrl+C** any time: the report
-  is still written from what was captured.
-- Without `-OutDir` it writes to your Desktop. If your Desktop syncs to OneDrive, pass `-OutDir`.
-- Output: `Beacon-Report-*.html`, `Beacon-Findings-*.csv`, and the raw `Beacon-Capture-*.csv`, which you can
-  re-analyse later with `-AnalyzeCsv <file>`.
+Always pass `-OutDir`: without it, the reports go to your Desktop, which may sync to OneDrive.
+
+**While it runs:**
+- Use the PC normally and leave it on overnight. Malware is easiest to spot when nobody is using the PC.
+- It keeps the PC awake until it finishes. Use `-NoKeepAwake` to allow sleep; capture pauses while the PC sleeps.
+- **Don't shut down, restart or sign out.** That closes the window before the report is written. The raw capture is
+  saved every minute, so you can still make the report (see "If it was interrupted" below).
+- Press **Ctrl+C** to stop early. It still writes the report from what it captured.
+
+**What it produces** (in the `-OutDir` folder):
+
+| File | Contents |
+|---|---|
+| `Beacon-Report-<PC>-<time>.html` | The report (sections below) |
+| `Beacon-Findings-<PC>-<time>.csv` | One row per program and destination: severity, score, program, path, signer, destination, port, connections, check-in interval, timing variation (CV), share while idle, signals |
+| `Beacon-Capture-<PC>-<time>.csv` | The raw capture: every connection seen, saved every minute. Keep it to re-analyse later. |
+
+**What's in the HTML report:**
+
+| Section | Shows |
+|---|---|
+| Summary | The verdict, a **Network risk** gauge, a **Capture quality** gauge and the counts of connections, programs and destinations. Capture quality is highest with Sysmon records, lower with sampling only, and lowest when not run as administrator. |
+| Activity over time | Connections per time slice. Faded bars are times you were away. Malware keeps a steady flagged share even then. |
+| Flagged traffic | Program/destination pairs that behave like a beacon, with the reasons and VirusTotal/AbuseIPDB lookup links |
+| DNS beacons and tunnelling | Suspicious DNS lookup patterns. It needs Sysmon, and is empty without it. |
+| How to check a flagged item | Step-by-step checks |
+| Top talkers | Programs that made the most connections |
+| All traffic | Every program/destination pair, flagged or not |
+
+**How to read a flagged item:**
+- **Most flagged items are legitimate.** Updaters, antivirus, sync clients, VPN and DNS-filter clients and
+  telemetry all check in on a schedule. What matters is *which program* and *where to*.
+- **Check the program first.** Is the path software you installed? Is it signed by the vendor you expect?
+- **Then check the destination**, using the lookup links.
+- **What the signals mean:**
+
+  | Signal | Means |
+  |---|---|
+  | regular check-ins (CV) | Connects on a fixed schedule. A CV under 0.35 is machine-like timing. |
+  | raw IP address | No DNS name was seen for the destination. |
+  | % while you were idle | Share of its connections made while nobody used the PC. |
+  | not validly signed | The program file has no valid signature. Store apps under `WindowsApps` show this too, because they're signed as a package. |
+  | connection held open | One connection stayed open a long time. |
+  | dynamic DNS / tunnel | The destination is a dynamic-DNS or tunnel domain (ngrok, DuckDNS, ...). |
+
+**If it was interrupted** (shutdown, sign-out, window closed), build the report from the capture:
+
+```powershell
+.\pc_beacon_monitor.ps1 -AnalyzeCsv .\output\Beacon-Capture-<PC>-<time>.csv -OutDir .\output
+```
+
+A re-analysis uses the 5-second samples only: it doesn't add Sysmon's records, which are read only during a live run.
+
+**Beacon monitor options:**
+
+| Option | Effect |
+|---|---|
+| `-Hours 48` | How long to watch (default 24) |
+| `-IntervalSeconds 3` | How often to sample (default 5) |
+| `-NoKeepAwake` | Allow the PC to sleep |
+| `-NoReverseDns` | Don't reverse-look-up IPs that had no DNS name |
+| `-AnalyzeCsv <file>` | Re-analyse a saved capture instead of capturing |
+
+### Run 3: Space and speed reports
+
+```powershell
+.\.claude\skills\pc-space-speed\scripts\Get-SpaceReport.ps1     # add -Deep for the Windows component store (5-15 min more)
+.\.claude\skills\pc-space-speed\scripts\Get-SystemReport.ps1
+```
+
+**What they produce** (in `output\`):
+
+| File | Contents |
+|---|---|
+| `space-<time>.txt` | What fills the disks: free space per drive (and the change since the last run), cleanable items with sizes, dev caches, page file, hibernation file, restore points, Windows.old, WSL and Docker disks, user folders, and the largest folders and files |
+| `space-<time>.csv` | The same data as rows: Section, Name, Path, GB, Note |
+| `system-<time>.txt` | What slows the PC: heat and throttling, boot times and slow-starting items, Fast Startup, startup apps, non-Microsoft services and scheduled tasks, what is busy now, memory and page file, disk health and TRIM, hardware, disk and shutdown problems, apps that hung or crashed, and driver and BIOS age |
+
+The space report notes what each cleanable item is and what cleaning it costs (for example, "fetched again if
+needed"). The system report lists each startup app, service and task with its publisher and command. The fixes are
+in Run 4.
+
+### Run 4: Fixes (optional)
+
+Each fix script shows what it would do unless you add `-Apply`, and `-Apply` needs the exact items you choose. Read the
+dry run before applying.
+
+Recommended order:
+
+1. **Back up:** `Backup-State.ps1`. It makes a restore point (Windows allows one per 24 hours). It also exports the
+   firewall, audit policy, SMB settings and security registry keys to `output\backup-<time>\`.
+2. **Harden:** `Set-Hardening.ps1` (report), then `-Apply -Only <items>`.
+3. **Update apps:** `Update-Apps.ps1 -Id <winget id>` (dry run), then add `-Apply`.
+4. **Uninstall apps:** `Uninstall-Apps.ps1 -Name '<exact app name>'` (dry run), then add `-Apply`.
+5. **Space and speed:** `Clear-Space.ps1`, `Set-Startup.ps1` and `Move-DevCache.ps1`, the same way.
+6. **Check:** run Run 1 again, then `Get-ScanSummary.ps1` to see what changed.
+
+Every change is logged in `output\`, with an undo command where one exists (see the [output reference](#everything-in-output)).
+Script details are in [Script reference](#script-reference). Full help for any script: `Get-Help .\<script>.ps1 -Full`.
+
+**Undo:**
+
+| Change | Undo |
+|---|---|
+| Anything | System Restore: `rstrui.exe`, then pick the restore point |
+| Firewall | `netsh advfirewall import output\backup-<time>\firewall.wfw` |
+| Audit policy | `auditpol /restore /file:output\backup-<time>\auditpol.csv` |
+| Registry settings | `reg import output\backup-<time>\<key>.reg`. This restores old values but doesn't delete values a fix added: remove those with `Remove-ItemProperty`. |
+| Startup items | `.\Set-Startup.ps1 -Undo output\startup-changes-<time>.csv` |
+| Moved dev caches | The undo command for each move is in `output\moves-<date>.log` |
+
+### How often
+
+- **Security scan:** monthly, after installing new software, or when something seems wrong.
+- **Beacon monitor:** for 24-48 hours, including a night, when something seems wrong or after a scan finding you
+  can't explain.
+- **Space and speed reports:** when the disk is filling up or the PC feels slow.
+
+## Everything in `output\`
+
+| File or folder | Made by | Contents |
+|---|---|---|
+| `AttackSurface-<PC>-<time>.html` and `-findings.csv`, `-todo.csv`, `-hardening.csv`, `-apps.csv`, `-cves.csv`, `-excluded.csv`, `-baseline.csv` | Security scan | Report, flagged items, to-do list, Windows checks, app checks, vulnerabilities, excluded false alarms, baseline comparison |
+| `App-Hardening-Guide-<PC>-<time>.md` | Security scan | Hardening checklist for your apps |
+| `last-run-console.txt` | `Invoke-Scan.ps1` | Console output of the last scan run through the skill |
+| `Beacon-Report-*.html`, `Beacon-Findings-*.csv`, `Beacon-Capture-*.csv` | Beacon monitor | Report, findings, raw capture |
+| `space-<time>.txt` / `.csv` | `Get-SpaceReport.ps1` | Disk space report |
+| `system-<time>.txt` | `Get-SystemReport.ps1` | Speed and health report |
+| `backup-<time>\` | `Backup-State.ps1` | `firewall.wfw`, `auditpol.csv`, `smb.txt`, `*.reg` (and folder permissions with `-AclPaths`) |
+| `removed-fw-rules-<time>.csv` | `Set-Hardening.ps1 -Only StaleFirewall` | The firewall rules it removed |
+| `updates-<date>.log` | `Update-Apps.ps1` | Each upgrade and its result |
+| `uninstall-<date>.log` | `Uninstall-Apps.ps1` | Each uninstall, its method and leftovers removed |
+| `cleanup-<date>.log` | `Clear-Space.ps1` | What was cleaned and how much space was freed |
+| `startup-changes-<time>.csv` | `Set-Startup.ps1` | Startup changes, used by `-Undo` |
+| `moves-<date>.log` | `Move-DevCache.ps1` | Each cache moved, with its undo command |
 
 ## Using the Claude Code skills
 
 1. Install [Claude Code](https://claude.com/claude-code).
-2. Start it in this folder from an elevated terminal (or VS Code opened with **Run as administrator**). Skills in
+2. Start it in this folder from an elevated terminal, or from VS Code opened with **Run as administrator**. Skills in
    `.claude/skills` are picked up automatically.
 3. Ask in plain words, or use the skill name:
    - "Scan this PC for security problems" or `/pc-security-scan`
    - "Free up space on C: and speed up boot" or `/pc-space-speed`
 
-Claude runs the read-only reports first, explains what it found, and asks before each list of changes. The
-security skill takes a backup (restore point, registry and firewall exports) before changing settings. Both
-skills log every change in `output\`, with an undo command where one exists.
+Claude runs the read-only reports first, explains what it found, and asks before each list of changes. Before
+changing settings, the security skill takes a backup (restore point, registry and firewall exports). Both skills log
+every change in `output\`, with an undo command where one exists.
 
 Note: `pc-security-scan/TRIAGE.md` lists false positives seen on the author's PC, and some examples name the
 author's tools. Claude still checks each finding on your PC before calling it false.
 
-## Running the skill scripts yourself
+## Script reference
 
-All scripts show what they would do unless you add `-Apply`, and `-Apply` needs the exact items you choose.
-Full help for any script: `Get-Help .\<script>.ps1 -Full`. In an elevated PowerShell, first allow scripts for
-this window only:
-
-```powershell
-Set-ExecutionPolicy -Scope Process Bypass
-```
+Run these from an elevated PowerShell after `Set-ExecutionPolicy -Scope Process Bypass`.
 
 ### Security (`.claude\skills\pc-security-scan\scripts`)
 
 ```powershell
-.\Invoke-Scan.ps1                      # run the scanner; reports go to <repo>\output
+.\Invoke-Scan.ps1                      # run the scanner with your NVD key; reports go to <repo>\output
 .\Get-ScanSummary.ps1                  # severity counts, changes since the last scan, hardening gaps, unused apps
 .\Set-Hardening.ps1                    # report which hardening items are OK / TODO (no changes)
 .\Backup-State.ps1                     # restore point + firewall, audit, SMB and registry exports
@@ -178,6 +419,11 @@ Hardening items for `-Only`:
 
 The last three change how you use the PC: read `TRIAGE.md` ("Needs the user's decision") first.
 
+`Update-Apps.ps1` takes winget ids from the report's update list and upgrades one at a time. `Uninstall-Apps.ps1`
+takes names exactly as they appear in the apps list. Its dry run shows each method: msi, inno, nsis, squirrel,
+chromium, winget, steam-game, manual or interactive. If an uninstaller window stays open, click through it, then run
+the same command again to clean up leftovers.
+
 ### Space and speed (`.claude\skills\pc-space-speed\scripts`)
 
 ```powershell
@@ -189,42 +435,46 @@ The last three change how you use the PC: read `TRIAGE.md` ("Needs the user's de
 .\Move-DevCache.ps1 -Name npm,pip -Target 'D:\Users\<you>\DevCache'                 # dry run; add -Apply
 ```
 
-- `Clear-Space` items: `UserTemp`, `WindowsTemp`, `UpdateDownloads`, `DeliveryOptimization`, `ErrorReports`,
-  `RecycleBin`, `ComponentStore`, and dev caches such as `npm`, `pip`, `uv`, `yarn`, `nuget`, `conda`, `playwright`.
-  Folder emptying never follows links, skips files in use and refuses system folders.
-- `Set-Startup` turns startup apps off with Task Manager's own switch, sets services to Manual (never Disabled)
-  and refuses Windows' own services and tasks. Undo: `.\Set-Startup.ps1 -Undo <output\startup-changes-*.csv>`.
-- `Move-DevCache` moves each cache and sets the tool's own environment variable (`NPM_CONFIG_CACHE`,
+- **`Clear-Space` items:** `UserTemp`, `WindowsTemp`, `UpdateDownloads`, `DeliveryOptimization`, `ErrorReports`,
+  `RecycleBin`, `ComponentStore`, and dev caches such as `npm`, `pip`, `uv`, `yarn`, `nuget`, `conda`,
+  `playwright`. Emptying a folder never follows links, skips files in use and refuses system folders.
+- **`Set-Startup`:** turns startup apps off with Task Manager's own switch, sets services to Manual (never
+  Disabled), and refuses Windows' own services and tasks.
+- **`Move-DevCache`:** moves each cache and sets the tool's own environment variable (`NPM_CONFIG_CACHE`,
   `PIP_CACHE_DIR`, ...). The default target is `E:\Users\<you>\DevCache`: use `-Target` if you have no E: drive.
-  The undo command for each move is in `output\moves-<date>.log`. Restart terminals and editors afterwards.
-- Page file, hibernation and restore-point storage are changed in Windows settings, not by script. See
+  Restart terminals and editors afterwards.
+- **Page file, hibernation and restore-point storage** are changed in Windows settings, not by a script. See
   `pc-space-speed/REFERENCE.md` for when it helps and how to undo it.
 
 ## Troubleshooting
 
 | Problem | Fix |
 |---|---|
-| "running scripts is disabled on this system" | Use `-ExecutionPolicy Bypass` as above, or `Set-ExecutionPolicy -Scope Process Bypass` |
+| "running scripts is disabled on this system" | Run `Set-ExecutionPolicy -Scope Process Bypass` in that window first |
 | Warnings that checks were skipped | Run PowerShell as administrator |
 | CVE lookup slow or rate-limited | Add an NVD API key, or use `-SkipCveLookup` |
 | No pending-updates list | Install "App Installer" from the Microsoft Store to get winget |
 | Script blocked after a ZIP download | Read it, then `Unblock-File` (see Download) |
+| Beacon monitor ended without a report | The PC was shut down, restarted or signed out. Rebuild the report with `-AnalyzeCsv` (Run 2). |
+| Beacon report's DNS section is empty | That section needs Sysmon (see Requirements) |
 
 ## Repository layout
 
 ```
 pc_attack_surface_scan.ps1        security scan (standalone)
+known-false-alarms.csv            fingerprints of known false alarms the scan excludes
 pc_beacon_monitor.ps1             network beacon monitor (standalone)
 .claude/skills/pc-security-scan/  SKILL.md, TRIAGE.md, scripts/
 .claude/skills/pc-space-speed/    SKILL.md, REFERENCE.md, scripts/
 output/                           your reports, backups and logs (git-ignored, created on first run)
+baselines/                        Microsoft security baselines you download (optional, git-ignored)
 ```
 
 ## Disclaimer
 
-Provided as is, without warranty. The reports are read-only. The fix scripts do change Windows settings,
-uninstall apps and delete cache files when run with `-Apply`. Read what each dry run shows, and back up first.
-These tools don't replace antivirus software or a professional incident response.
+Provided as is, without warranty. The reports are read-only. With `-Apply`, the fix scripts change Windows settings,
+uninstall apps and delete cache files. Read what each dry run shows, and back up first. These tools don't replace
+antivirus software or a professional incident response.
 
 ## License
 

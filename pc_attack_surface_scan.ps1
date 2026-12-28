@@ -1,7 +1,9 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-    Read-only, MITRE ATT&CK-mapped compromise assessment + hardening audit for Windows 10/11.
+    Read-only hardening report for Windows 10/11: a priority-weighted hardening score, a to-do list
+    (Must do / Should do / Optional), apps unused for 90+ days, and a MITRE ATT&CK-mapped check for
+    signs of compromise.
 
 .DESCRIPTION
     Walks the attack chain an intruder follows and looks for the traces each step leaves:
@@ -31,7 +33,8 @@
       TA0010 Exfiltration        DNS cache for paste/file-drop/webhook/Telegram hosts, rclone/mega
       TA0040 Impact              ransom notes, shadow copies, boot recovery disabled, cryptominers
 
-    Then audits Windows hardening and maps each control to the techniques it blocks, and checks
+    Then audits Windows hardening (each check has a priority and is mapped to the techniques it
+    blocks; the score weights Must do 3, Should do 2, Optional 1, partly done counts half), and checks
     installed apps (browsers, Office, PDF readers, dev tools, cloud CLIs, archivers, remote-access
     tools, password managers, messaging) for vulnerable versions and risky settings, lists pending
     updates via winget, flags apps not run in 90+ days as uninstall candidates (needs admin for
@@ -41,11 +44,21 @@
     scores, works out the first fixed version and tells you exactly what to update.
 
     It makes NO changes to the system: nothing is deleted, stopped, quarantined or uploaded.
-    It writes only its report files (and a temporary winget output file that it removes).
-    Network use: only the vulnerability lookup goes online - it sends product names and version
-    numbers to nvd.nist.gov and api.first.org and downloads the CISA KEV list. -SkipCveLookup = offline.
+    It writes only its report files (and temporary winget and secedit export files that it removes).
+    Pending Windows updates come from Windows Update's own last check (cached, no network). If Microsoft's
+    security baselines (Windows 11, Edge, Microsoft 365 Apps) are in a baselines folder next to this script
+    (README), every setting in them is compared with this PC; the baseline's files are only read.
+    Network use: the vulnerability lookup sends product names and version numbers to nvd.nist.gov and
+    api.first.org and downloads the CISA KEV list; the winget check may refresh winget's package list
+    from Microsoft. -SkipCveLookup -SkipWinget = offline.
     Secret-looking strings are redacted in the report. File contents are never copied
     into the report (except the redacted, truncated command lines it flags).
+    Known false alarms: a finding whose exact SHA-256 fingerprint is in known-false-alarms.csv (ships
+    with the scanner), known-false-alarms.local.csv (your own list, git-ignored) or is the text of one
+    of this repo's own scripts moves to an "Excluded" list at the end of the findings. Nothing is dropped,
+    and a changed item no longer matches. Each finding's fingerprint is in the findings CSV.
+    Programs and Windows-flagged scripts started by Claude Code (claude.exe signed by Anthropic, traced through
+    running processes or the Security log's process starts) stay in the findings as Low, labelled.
 
     Run in an ELEVATED PowerShell for full coverage (event logs, Prefetch, BAM, WMI, drivers).
 
@@ -55,7 +68,7 @@
 .PARAMETER SkipFileScan   Skip the slower file-system sweeps.
 .PARAMETER SkipEventLogs  Skip event-log queries.
 .PARAMETER SkipWinget     Skip the winget pending-updates check.
-.PARAMETER SkipCveLookup  Do not look up published vulnerabilities (works fully offline).
+.PARAMETER SkipCveLookup  Do not look up published vulnerabilities (with -SkipWinget too, the scan stays offline).
 .PARAMETER CveLookupAllApps  Also try to auto-match every other installed app to NVD (slow without an API key).
 .PARAMETER NvdApiKey      Free NVD API key (https://nvd.nist.gov/developers/request-an-api-key) - ~10x faster lookups.
                           Can also be set in the NVD_API_KEY environment variable.
@@ -105,13 +118,29 @@ $Inventory    = [ordered]@{}
 $AutorunPaths = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
 $FlaggedPaths = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
 $psMeta       = @('PSPath', 'PSParentPath', 'PSChildName', 'PSDrive', 'PSProvider')
+$Excluded     = [ordered]@{}   # fingerprint -> known false alarm that matched
+$KnownGood    = @{}            # fingerprint -> reason
+$Sha256       = [Security.Cryptography.SHA256]::Create()
 
+function Get-Fingerprint([string]$Text) {
+    # CRLF counts as LF: event text read as XML has LF only, while a script file on disk may have either
+    return -join @($Sha256.ComputeHash([Text.Encoding]::UTF8.GetBytes($Text.Replace("`r`n", "`n"))) | ForEach-Object { $_.ToString('x2') })
+}
 function Flag {
-    param([string]$Severity, [string]$Tactic, [string]$Technique, [string]$Item, [string]$Detail, [string]$Action = '')
+    param([string]$Severity, [string]$Tactic, [string]$Technique, [string]$Item, [string]$Detail, [string]$Action = '', [string]$Fingerprint = '')
     if ($Severity -notin 'High', 'Medium', 'Low', 'Info') { $Severity = 'Info' }
+    $Item = Hide-Secrets $Item; $Detail = Hide-Secrets $Detail
+    # An exact fingerprint, never a text pattern: malware can copy a pattern, not a hash of the whole item
+    if (-not $Fingerprint) { $Fingerprint = Get-Fingerprint "$Technique|$Item|$Detail" }
+    if ($KnownGood.ContainsKey($Fingerprint)) {
+        if ($Excluded.Contains($Fingerprint)) { $Excluded[$Fingerprint].Times++; return }
+        $Excluded[$Fingerprint] = [pscustomobject]@{ Times = 1; WouldBe = $Severity; Technique = $Technique; Item = $Item
+                                                     Reason = $KnownGood[$Fingerprint]; Fingerprint = $Fingerprint }
+        return
+    }
     $Findings.Add([pscustomobject]@{
         Severity = $Severity; Tactic = $Tactic; Technique = $Technique
-        Item = (Hide-Secrets $Item); Detail = (Hide-Secrets $Detail); Action = $Action })
+        Item = $Item; Detail = $Detail; Action = $Action; Fingerprint = $Fingerprint })
 }
 function Check {
     param([string]$Control, [string]$Status, [string]$Current, [string]$Fix, [string]$Counters)
@@ -125,97 +154,127 @@ function Enc([object]$s) { [System.Net.WebUtility]::HtmlEncode([string]$s) }
 function Format-Inv([double]$d) { return $d.ToString('0.#', [Globalization.CultureInfo]::InvariantCulture) }
 
 $ReportCss = @'
-:root{--bg:#f4f5f8;--card:#ffffff;--ink:#141821;--muted:#5f6b7d;--line:#e4e7ec;--soft:#f1f3f6;--accent:#4f46e5;--accent2:#7c3aed;
---red:#c8281c;--redbg:#fde8e6;--amber:#a15c07;--amberbg:#fdf0d2;--blue:#1d5fc8;--bluebg:#dcebff;--green:#08724a;--greenbg:#d6f5e4;
---gray:#475467;--graybg:#eaecf0;--shadow:0 1px 2px rgba(16,24,40,.05),0 2px 8px rgba(16,24,40,.06)}
-[data-theme=dark]{--bg:#0c0f15;--card:#141923;--ink:#e7eaf0;--muted:#99a3b3;--line:#262d3a;--soft:#1b212c;--accent:#8f8cff;--accent2:#c084fc;
---red:#ff8b7e;--redbg:#3b1714;--amber:#fbbf4a;--amberbg:#3a2b0e;--blue:#8cc4ff;--bluebg:#11294a;--green:#6ee7a8;--greenbg:#0d3022;
---gray:#cfd5de;--graybg:#262d3a;--shadow:none}
+:root{--paper:#edf1f5;--card:#ffffff;--ink:#12263a;--muted:#55677a;--line:#d8e0e8;--soft:#f3f6f9;
+--navy:#1d4e89;--brick:#b0391f;--onbrick:#ffffff;--brickbg:#fbe8e3;--gold:#e3a21a;--ongold:#2a1c00;--goldink:#865900;--goldbg:#fcf1d8;--teal:#16775a;--tealbg:#ddf2e9;
+--red:var(--brick);--redbg:var(--brickbg);--amber:var(--goldink);--amberbg:var(--goldbg);--green:var(--teal);--greenbg:var(--tealbg);--blue:var(--navy);--bluebg:#e2ebf6;--gray:#4a5b6c;--graybg:#e5eaf0;
+--shadow:0 1px 0 rgba(18,38,58,.04),0 12px 32px -20px rgba(18,38,58,.4);
+--display:Bahnschrift,"DIN Alternate","DIN Next","Barlow","Arial Narrow",sans-serif;
+--sans:"Segoe UI Variable Text","Segoe UI",system-ui,-apple-system,Roboto,Arial,sans-serif;
+--mono:"Cascadia Mono","Cascadia Code",Consolas,ui-monospace,monospace}
+[data-theme=dark]{--paper:#08131e;--card:#0d1c2b;--ink:#e1e8f0;--muted:#8ea1b5;--line:#1d3044;--soft:#112334;
+--navy:#8ab6f2;--brick:#ff8f78;--onbrick:#2b0a04;--brickbg:#3a1912;--gold:#f0bd4c;--goldink:#f0bd4c;--goldbg:#32260c;--teal:#57d0a3;--tealbg:#0c3125;
+--bluebg:#13294a;--gray:#c3cedb;--graybg:#1d3044;--shadow:none}
 *{box-sizing:border-box}
-html{scroll-behavior:smooth;scroll-padding-top:72px}
-body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.55 "Segoe UI Variable Text","Segoe UI",system-ui,-apple-system,Roboto,Arial,sans-serif;-webkit-font-smoothing:antialiased}
-a{color:var(--accent);text-decoration:none}a:hover{text-decoration:underline}
-code,.mono{font-family:"Cascadia Code",Consolas,ui-monospace,monospace;font-size:12px}
-.top{position:sticky;top:0;z-index:20;background:var(--card);background:color-mix(in srgb,var(--card) 86%,transparent);backdrop-filter:saturate(1.4) blur(10px);border-bottom:1px solid var(--line)}
-.topin{max-width:1480px;margin:auto;display:flex;align-items:center;gap:16px;padding:10px 24px}
-.brand{display:flex;gap:10px;align-items:center;font-weight:650;white-space:nowrap}
-.logo{width:30px;height:30px;border-radius:9px;background:linear-gradient(135deg,var(--accent),var(--accent2));display:grid;place-items:center;color:#fff;font-weight:800;font-size:12px;letter-spacing:.02em}
+html{scroll-behavior:smooth;scroll-padding-top:76px}
+body{margin:0;background:var(--paper);color:var(--ink);font:14px/1.55 var(--sans);-webkit-font-smoothing:antialiased}
+a{color:var(--navy);text-decoration:none}a:hover{text-decoration:underline}
+:focus-visible{outline:2px solid var(--navy);outline-offset:2px;border-radius:4px}
+code,.mono{font-family:var(--mono);font-size:12px}
+.brand,.eyebrow,.sg-l,.tag,.area,h3{font-family:var(--display);font-variation-settings:"wdth" 75;font-stretch:75%;text-transform:uppercase;letter-spacing:.1em}
+.top{position:sticky;top:0;z-index:20;background:var(--card);background:color-mix(in srgb,var(--card) 88%,transparent);backdrop-filter:saturate(1.4) blur(10px);border-bottom:1px solid var(--line)}
+.topin{max-width:1240px;margin:auto;display:flex;align-items:center;gap:18px;padding:10px 24px}
+.brand{font-weight:700;font-size:13.5px;white-space:nowrap;letter-spacing:.14em}
 nav{display:flex;gap:2px;flex-wrap:wrap;flex:1}
-nav a{color:var(--muted);padding:6px 10px;border-radius:8px;font-size:13px}
+nav a{color:var(--muted);padding:6px 9px;border-radius:7px;font-size:13px}
 nav a:hover{background:var(--soft);color:var(--ink);text-decoration:none}
-.btn{border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:8px;padding:6px 11px;font:inherit;font-size:12.5px;cursor:pointer}
+.btn{border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:7px;padding:5px 10px;font:inherit;font-size:12.5px;cursor:pointer}
 .btn:hover{background:var(--soft)}
-main{max-width:1480px;margin:auto;padding:24px}
-.card{background:var(--card);border:1px solid var(--line);border-radius:16px;box-shadow:var(--shadow);padding:22px 24px;margin:0 0 20px}
-.hero{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:28px;align-items:center}
-h1{font-size:25px;line-height:1.2;margin:0 0 6px;letter-spacing:-.015em}
-h2{font-size:18px;margin:0;letter-spacing:-.01em}
-.shead{display:flex;align-items:center;gap:10px;margin-bottom:6px}
-.sico{width:28px;height:28px;border-radius:8px;background:var(--soft);display:grid;place-items:center;font-size:14px;color:var(--accent)}
-.lead{color:var(--muted);font-size:13px;margin:2px 0 12px}
-.meta{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0 16px}
+main{max-width:1240px;margin:auto;padding:28px 24px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;box-shadow:var(--shadow);padding:24px 28px;margin:0 0 22px}
+.shead{display:flex;align-items:baseline;gap:12px;margin-bottom:2px;flex-wrap:wrap}
+h1,h2,h3{font-family:var(--display);font-weight:600;margin:0}
+h2{font-size:25px;font-variation-settings:"wdth" 87.5;font-stretch:87.5%}
+h3{font-size:13px;font-weight:700;color:var(--muted);margin:24px 0 8px}
+.lead{color:var(--muted);font-size:13.5px;margin:6px 0 14px;max-width:92ch}
+.meta{display:flex;flex-wrap:wrap;gap:6px;margin:18px 0 0}
 .chip{background:var(--soft);border:1px solid var(--line);border-radius:999px;padding:2px 10px;font-size:12px;color:var(--muted)}
 .chip b{color:var(--ink);font-weight:600}
-.verdict{border-radius:12px;padding:14px 16px;font-size:15px;font-weight:600;display:flex;gap:12px;align-items:center}
-.verdict .vi{width:28px;height:28px;border-radius:50%;display:grid;place-items:center;font-weight:800;flex:none;color:#fff}
-.v-red{background:var(--redbg);color:var(--red)}.v-red .vi{background:var(--red)}
-.v-amber{background:var(--amberbg);color:var(--amber)}.v-amber .vi{background:var(--amber)}
-.v-green{background:var(--greenbg);color:var(--green)}.v-green .vi{background:var(--green)}
-.alert{border-radius:12px;padding:14px 16px;background:var(--redbg);color:var(--red);margin:12px 0 0;border:1px solid color-mix(in srgb,var(--red) 30%,transparent)}
-.gauges{display:flex;gap:14px}
-.gauge{text-align:center;width:146px}
-.gauge svg{width:128px;height:128px;display:block;margin:auto}
-.gt{fill:none;stroke:var(--soft);stroke-width:11}
-.gv{fill:none;stroke-width:11;stroke-linecap:round;transition:stroke-dasharray 1.1s cubic-bezier(.2,.8,.2,1)}
-.g-red .gv{stroke:var(--red)}.g-amber .gv{stroke:var(--amber)}.g-green .gv{stroke:var(--green)}.g-blue .gv{stroke:var(--blue)}
-.gn{font-size:30px;font-weight:750;text-anchor:middle;fill:var(--ink)}
-.gl{font-size:9.5px;text-anchor:middle;fill:var(--muted);letter-spacing:.09em;text-transform:uppercase}
-.glabel{font-weight:600;font-size:13px;margin-top:2px}
-.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(104px,1fr));gap:10px;margin-top:16px}
-.kpi{display:flex;flex-direction:column;gap:2px;padding:12px 14px;border-radius:12px;border:1px solid var(--line);background:var(--card);color:var(--ink);transition:border-color .15s,transform .15s}
-.kpi:hover{text-decoration:none;border-color:var(--accent);transform:translateY(-1px)}
-.kv{font-size:26px;font-weight:750;line-height:1.1;font-variant-numeric:tabular-nums}
-.kl{font-size:12px;color:var(--muted)}
-.k-red .kv{color:var(--red)}.k-amber .kv{color:var(--amber)}.k-blue .kv{color:var(--blue)}.k-green .kv{color:var(--green)}.k-gray .kv{color:var(--muted)}
-.heat{display:grid;grid-template-columns:repeat(auto-fit,minmax(196px,1fr));gap:10px;margin-top:8px}
-.tile{display:block;border-radius:12px;padding:12px 13px;border:1px solid var(--line);background:var(--soft);color:var(--ink);transition:transform .15s}
-.tile:hover{text-decoration:none;transform:translateY(-1px)}
-.tile .tid{font-size:10.5px;color:var(--muted);letter-spacing:.06em}
-.tile .tn{font-weight:650;margin:1px 0 6px}
-.tile .tc{font-size:12px;color:var(--muted)}
-.tile.hot{background:var(--redbg);border-color:transparent}.tile.hot .tn,.tile.hot .tc{color:var(--red)}
-.tile.warm{background:var(--amberbg);border-color:transparent}.tile.warm .tn,.tile.warm .tc{color:var(--amber)}
-.tile.ok{background:var(--greenbg);border-color:transparent}.tile.ok .tn{color:var(--green)}
-.legend{display:flex;gap:14px;flex-wrap:wrap;font-size:12px;color:var(--muted);margin-top:10px}
-.legend i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:5px;vertical-align:-1px}
-.tw{overflow-x:auto;border:1px solid var(--line);border-radius:12px;margin:10px 0}
+.muted{color:var(--muted)}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+/* hero: the score, and the strip of checks it is made of */
+.hero{padding:30px 32px 26px}
+.eyebrow{font-size:12.5px;font-weight:700;color:var(--navy);display:flex;flex-wrap:wrap;align-items:center;gap:10px;letter-spacing:.16em}
+.eyebrow i{width:4px;height:4px;border-radius:50%;background:currentColor;opacity:.5}
+.hgrid{display:grid;grid-template-columns:auto minmax(0,1fr);gap:10px 34px;align-items:end;margin:16px 0 26px}
+.score{font-family:var(--display);line-height:.78;display:flex;align-items:baseline;gap:4px;font-variant-numeric:tabular-nums}
+.sn{font-size:clamp(96px,13vw,164px);font-weight:300;font-variation-settings:"wdth" 75;font-stretch:75%;letter-spacing:-.02em}
+.sd{font-size:24px;color:var(--muted)}
+.hl h1{font-size:clamp(25px,3.1vw,36px);line-height:1.1;font-variation-settings:"wdth" 87.5;font-stretch:87.5%;max-width:22ch}
+.hl p{color:var(--muted);margin:10px 0 2px;max-width:68ch}
+.strip{display:flex;gap:12px;align-items:flex-end}
+.sg{min-width:74px}
+.sg-l{font-size:11.5px;font-weight:700;color:var(--muted);display:flex;align-items:center;gap:8px;margin-bottom:7px;white-space:nowrap}
+.sg-l::after{content:"";flex:1;height:1px;background:var(--line)}
+.segs{display:flex;gap:3px;height:36px}
+.seg{display:block;flex-basis:0;border-radius:3px;min-width:4px;-webkit-print-color-adjust:exact;print-color-adjust:exact;transform-origin:bottom;animation:rise .55s cubic-bezier(.2,.8,.2,1) both;animation-delay:calc(var(--i,0) * 16ms);transition:transform .15s}
+.seg:hover{transform:translateY(-3px)}
+.s-pass{background:var(--teal)}
+.s-warn{background:repeating-linear-gradient(135deg,var(--gold) 0 3px,transparent 3px 6px);box-shadow:inset 0 0 0 1.5px var(--gold)}
+.s-fail{background:color-mix(in srgb,var(--brick) 8%,transparent);box-shadow:inset 0 0 0 1.5px var(--brick)}
+@keyframes rise{from{transform:scaleY(.15);opacity:0}to{transform:none;opacity:1}}
+.key{display:flex;flex-wrap:wrap;gap:6px 18px;font-size:12px;color:var(--muted);margin:11px 0 0}
+.key i{display:inline-block;width:14px;height:12px;border-radius:2px;margin-right:6px;vertical-align:-1px;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+.counts{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px;margin:24px 0 0}
+.count{display:flex;align-items:baseline;gap:10px;padding:13px 15px 12px 18px;border:1px solid var(--line);border-radius:10px;color:var(--ink);box-shadow:inset 4px 0 0 var(--c,var(--muted));transition:border-color .15s}
+.count:hover{text-decoration:none;border-color:var(--c,var(--muted))}
+.count b{font-family:var(--display);font-size:34px;font-weight:600;line-height:1;font-variant-numeric:tabular-nums}
+.count span{font-size:13px;color:var(--muted)}
+.c-must{--c:var(--brick)}.c-should{--c:var(--gold)}.c-optional{--c:var(--navy)}
+.aside{color:var(--muted);margin:18px 0 0;font-size:13.5px}
+.note{border-radius:10px;padding:10px 14px;background:var(--goldbg);color:var(--goldink);margin:16px 0 0;font-size:13.5px}
+/* priority tags, cut like an inspection tag with a punched hole */
+.tag{display:inline-flex;align-items:center;gap:7px;font-weight:700;font-size:13px;line-height:1;padding:6px 11px 5px 8px;border-radius:4px 11px 11px 4px;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+.tag::before{content:"";width:6px;height:6px;border-radius:50%;background:var(--card)}
+.tag.must{background:var(--brick);color:var(--onbrick)}
+.tag.should{background:var(--gold);color:var(--ongold,#2a1c00)}
+.tag.optional{box-shadow:inset 0 0 0 1.5px var(--navy);color:var(--navy)}
+.tag.optional::before{background:none;box-shadow:inset 0 0 0 1.5px var(--navy)}
+/* to-do */
+.tgroup{margin:28px 0 0}
+.tg-head{display:flex;align-items:center;gap:14px;flex-wrap:wrap;padding-bottom:10px;border-bottom:2px solid var(--ink)}
+.tg-n{font-family:var(--display);font-size:26px;font-weight:600;line-height:1;font-variant-numeric:tabular-nums}
+.tg-what{color:var(--muted);font-size:13.5px}
+.tg-empty{color:var(--muted);margin:12px 2px 0}
+ul.todo{list-style:none;margin:0;padding:0}
+ul.todo>li{display:grid;grid-template-columns:24px minmax(0,1fr) auto;gap:3px 12px;padding:14px 2px;border-bottom:1px solid var(--line)}
+ul.todo>li:target{background:var(--soft)}
+ul.todo input{width:18px;height:18px;margin:2px 0 0;accent-color:var(--teal);cursor:pointer}
+.tt{font-weight:600;font-size:15px;cursor:pointer}
+.area{font-size:11.5px;color:var(--muted);padding-top:3px;white-space:nowrap}
+.now,.how{grid-column:2/4;font-size:13px;color:var(--muted);max-width:100ch;overflow-wrap:anywhere}
+.now>b,.how>b{font-family:var(--display);font-variation-settings:"wdth" 75;font-stretch:75%;text-transform:uppercase;letter-spacing:.09em;font-size:11px;color:var(--ink);margin-right:7px}
+.how ul{margin:3px 0 0;padding-left:18px}
+.how a{margin-left:6px;white-space:nowrap}
+ul.todo>li.done .tt{text-decoration:line-through;color:var(--muted)}
+ul.todo>li.done .now,ul.todo>li.done .how{opacity:.55}
+/* tables */
+.tw{overflow-x:auto;border:1px solid var(--line);border-radius:10px;margin:10px 0}
 table.data{border-collapse:separate;border-spacing:0;width:100%;font-size:12.8px}
 table.data th{position:sticky;top:0;background:var(--soft);text-align:left;font-weight:600;padding:9px 11px;border-bottom:1px solid var(--line);cursor:pointer;white-space:nowrap;user-select:none;color:var(--muted);font-size:12px}
-table.data th:hover{color:var(--accent)}
+table.data th:hover{color:var(--navy)}
 table.data th.asc::after{content:" \25B2";font-size:8px}table.data th.desc::after{content:" \25BC";font-size:8px}
 table.data td{padding:8px 11px;border-bottom:1px solid var(--line);vertical-align:top;overflow-wrap:break-word;max-width:560px}
 table.data td .mono{word-break:break-all}table.data td:has(.pill){white-space:nowrap}
 table.data tbody tr:last-child td{border-bottom:0}
 table.data tbody tr:hover td{background:var(--soft)}
-tr[data-sev=High] td:first-child,tr[data-sev=Fail] td:first-child{box-shadow:inset 3px 0 var(--red)}
-tr[data-sev=Medium] td:first-child,tr[data-sev=Warn] td:first-child{box-shadow:inset 3px 0 var(--amber)}
-tr[data-sev=Low] td:first-child{box-shadow:inset 3px 0 var(--blue)}
-tr[data-sev=Pass] td:first-child,tr[data-sev=OK] td:first-child{box-shadow:inset 3px 0 var(--green)}
-.pill{display:inline-block;padding:1px 9px;border-radius:999px;font-size:11.5px;font-weight:650;white-space:nowrap;background:var(--graybg);color:var(--gray)}
-.p-High,.p-Fail,.p-YES,.p-AFFECTED,.p-Known{background:var(--redbg);color:var(--red)}
-.p-Medium,.p-Warn,.p-verify{background:var(--amberbg);color:var(--amber)}
-.p-Low{background:var(--bluebg);color:var(--blue)}
-.p-Pass,.p-OK{background:var(--greenbg);color:var(--green)}
-.p-HIGH,.p-CRITICAL{background:var(--redbg);color:var(--red)}.p-MEDIUM{background:var(--amberbg);color:var(--amber)}.p-LOW{background:var(--bluebg);color:var(--blue)}
-tr[data-sev=HIGH] td:first-child,tr[data-sev=CRITICAL] td:first-child,tr[data-sev=AFFECTED] td:first-child{box-shadow:inset 3px 0 var(--red)}tr[data-sev=MEDIUM] td:first-child,tr[data-sev=verify] td:first-child{box-shadow:inset 3px 0 var(--amber)}
+tr[data-sev=High] td:first-child,tr[data-sev=Fail] td:first-child,tr[data-sev=HIGH] td:first-child,tr[data-sev=CRITICAL] td:first-child,tr[data-sev=AFFECTED] td:first-child{box-shadow:inset 3px 0 var(--brick)}
+tr[data-sev=Medium] td:first-child,tr[data-sev=Warn] td:first-child,tr[data-sev=MEDIUM] td:first-child,tr[data-sev=verify] td:first-child{box-shadow:inset 3px 0 var(--gold)}
+tr[data-sev=Low] td:first-child{box-shadow:inset 3px 0 var(--navy)}
+tr[data-sev=Pass] td:first-child,tr[data-sev=OK] td:first-child{box-shadow:inset 3px 0 var(--teal)}
+.pill{display:inline-block;padding:1px 9px;border-radius:999px;font-size:11.5px;font-weight:650;white-space:nowrap;background:var(--graybg);color:var(--gray);-webkit-print-color-adjust:exact;print-color-adjust:exact}
+.p-High,.p-Fail,.p-YES,.p-AFFECTED,.p-Known,.p-HIGH,.p-CRITICAL{background:var(--brickbg);color:var(--brick)}
+.p-Medium,.p-Warn,.p-verify,.p-MEDIUM{background:var(--goldbg);color:var(--goldink)}
+.p-Low,.p-LOW{background:var(--bluebg);color:var(--navy)}
+.p-Pass,.p-OK{background:var(--tealbg);color:var(--teal)}
+.p-Must{background:var(--brick);color:var(--onbrick)}.p-Should{background:var(--gold);color:#2a1c00}.p-Optional{background:none;box-shadow:inset 0 0 0 1.3px var(--navy);color:var(--navy)}
 .toolbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:10px 0 -2px}
-.toolbar input{flex:0 1 300px;border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:9px;padding:7px 11px;font:inherit;font-size:13px;outline:none}
-.toolbar input:focus{border-color:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 18%,transparent)}
+.toolbar input{flex:0 1 300px;border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:8px;padding:7px 11px;font:inherit;font-size:13px;outline:none}
+.toolbar input:focus{border-color:var(--navy);box-shadow:0 0 0 3px color-mix(in srgb,var(--navy) 18%,transparent)}
 .fchip{border:1px solid var(--line);background:var(--card);color:var(--muted);border-radius:999px;padding:4px 11px;font:inherit;font-size:12px;cursor:pointer}
-.fchip:hover{border-color:var(--accent)}
-.fchip.on{background:var(--accent);border-color:var(--accent);color:#fff}
+.fchip:hover{border-color:var(--navy)}
+.fchip.on{background:var(--navy);border-color:var(--navy);color:var(--card)}
 .rc{margin-left:auto;font-size:12px;color:var(--muted)}
-details{border:1px solid var(--line);border-radius:12px;margin:10px 0;background:var(--card)}
+details{border:1px solid var(--line);border-radius:10px;margin:10px 0;background:var(--card)}
 details>summary{list-style:none;cursor:pointer;padding:12px 16px;font-weight:600;display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 details>summary::-webkit-details-marker{display:none}
 details>summary::before{content:"\203A";font-size:20px;line-height:1;color:var(--muted);transition:transform .15s;display:inline-block;width:10px}
@@ -225,23 +284,32 @@ details>*:not(summary){margin-left:16px;margin-right:16px}
 details>*:last-child{margin-bottom:14px}
 summary .tid{font-size:11px;color:var(--muted);font-weight:500;letter-spacing:.05em}
 summary .sp{margin-left:auto;display:flex;gap:6px}
-.muted{color:var(--muted)}
-.empty{padding:16px;border:1px dashed var(--line);border-radius:12px;color:var(--muted);text-align:center;margin:10px 0;background:var(--soft)}
+.empty{padding:16px;border:1px dashed var(--line);border-radius:10px;color:var(--muted);text-align:center;margin:10px 0;background:var(--soft)}
+.verdict{border-radius:10px;padding:12px 14px;font-weight:600;display:flex;gap:12px;align-items:center}
+.verdict .vi{width:26px;height:26px;border-radius:50%;display:grid;place-items:center;font-weight:800;flex:none;color:var(--card)}
+.v-red{background:var(--brickbg);color:var(--brick)}.v-red .vi{background:var(--brick)}
+.v-amber{background:var(--goldbg);color:var(--goldink)}.v-amber .vi{background:var(--goldink)}
+.v-green{background:var(--tealbg);color:var(--teal)}.v-green .vi{background:var(--teal)}
+.alert{border-radius:10px;padding:12px 16px;background:var(--soft);margin:12px 0;box-shadow:inset 3px 0 0 var(--brick)}
+.heat{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:8px;margin-top:8px}
+.tile{display:block;border-radius:10px;padding:11px 13px;border:1px solid var(--line);background:var(--soft);color:var(--ink);transition:transform .15s}
+.tile:hover{text-decoration:none;transform:translateY(-1px)}
+.tile .tid{font-size:10.5px;color:var(--muted);letter-spacing:.06em}
+.tile .tn{font-weight:650;margin:1px 0 4px}
+.tile .tc{font-size:12px;color:var(--muted)}
+.tile.hot{background:var(--brickbg);border-color:transparent}.tile.hot .tc{color:var(--brick)}
+.tile.warm{background:var(--goldbg);border-color:transparent}.tile.warm .tc{color:var(--goldink)}
+.legend{display:flex;gap:14px;flex-wrap:wrap;font-size:12px;color:var(--muted);margin-top:10px}
+.legend i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:5px;vertical-align:-1px}
 .steps{counter-reset:s;list-style:none;padding:0;margin:6px 0 0}
-.steps li{counter-increment:s;position:relative;padding:11px 14px 11px 52px;border:1px solid var(--line);border-radius:12px;margin:8px 0;background:var(--card)}
-.steps li::before{content:counter(s);position:absolute;left:14px;top:10px;width:26px;height:26px;border-radius:50%;background:linear-gradient(135deg,var(--accent),var(--accent2));color:#fff;font-weight:700;font-size:12px;display:grid;place-items:center}
+.steps li{counter-increment:s;position:relative;padding:11px 14px 11px 52px;border:1px solid var(--line);border-radius:10px;margin:8px 0}
+.steps li::before{content:counter(s);position:absolute;left:14px;top:10px;width:26px;height:26px;border-radius:50%;background:var(--navy);color:var(--card);font-family:var(--display);font-weight:700;font-size:13px;display:grid;place-items:center}
 ul.check{list-style:none;padding:0}ul.check li{padding:5px 0 5px 26px;position:relative}
-ul.check li::before{content:"";position:absolute;left:2px;top:8px;width:13px;height:13px;border:2px solid var(--accent);border-radius:4px}
-.chart{margin-top:8px}
-.bars{display:flex;align-items:flex-end;gap:2px;height:150px;padding-top:6px;border-bottom:1px solid var(--line)}
-.bar{flex:1;background:var(--accent);opacity:.75;border-radius:3px 3px 0 0;min-height:2px;position:relative}
-.bar:hover{opacity:1}
-.bar.idle{background:var(--accent2);opacity:.45}
-.bar i{position:absolute;left:0;right:0;bottom:0;background:var(--red);border-radius:3px 3px 0 0}
-.axis{display:flex;justify-content:space-between;font-size:11px;color:var(--muted);margin-top:4px}
+ul.check li::before{content:"";position:absolute;left:2px;top:8px;width:13px;height:13px;border:2px solid var(--navy);border-radius:4px}
 .footer{color:var(--muted);font-size:12px;text-align:center;padding:10px 0 30px}
-@media (max-width:980px){.hero{grid-template-columns:1fr}.gauges{justify-content:center}nav{display:none}}
-@media print{.top,.toolbar{display:none}body{background:#fff}.card{box-shadow:none;break-inside:avoid-page}table.data th{position:static}}
+@media (max-width:900px){nav{display:none}.hgrid{grid-template-columns:1fr}.hero{padding:22px 20px}.card{padding:20px}ul.todo>li{grid-template-columns:24px minmax(0,1fr)}.area{grid-column:2}}
+@media (prefers-reduced-motion:reduce){*,*::before{animation:none!important;transition:none!important}html{scroll-behavior:auto}}
+@media print{.top,.toolbar,.btn{display:none}body{background:#fff}main{padding:0}.card{box-shadow:none;border-color:#ccd5de;break-inside:auto}.seg{animation:none}table.data th{position:static}ul.todo>li{break-inside:avoid}}
 '@
 
 $ReportHeadJs = @'
@@ -255,7 +323,11 @@ var root=document.documentElement;
 window.toggleTheme=function(){var d=root.getAttribute('data-theme')==='dark'?'light':'dark';root.setAttribute('data-theme',d);try{localStorage.setItem('pcsec-theme',d)}catch(e){}};
 window.setAll=function(open){[].forEach.call(document.querySelectorAll('details'),function(d){d.open=open})};
 window.addEventListener('beforeprint',function(){setAll(true)});
-var rank={high:0,fail:0,yes:0,affected:0,known:0,medium:1,warn:1,verify:1,low:2,unknown:3,info:3,pass:4,ok:4};
+var rank={high:0,fail:0,yes:0,affected:0,known:0,must:0,medium:1,warn:1,verify:1,should:1,low:2,optional:2,unknown:3,info:3,pass:4,ok:4};
+var tk='pcsec-todo',ts={};try{ts=JSON.parse(localStorage.getItem(tk)||'{}')}catch(e){}
+[].forEach.call(document.querySelectorAll('ul.todo input[type=checkbox]'),function(cb){var k=cb.getAttribute('data-k'),li=cb.parentNode;
+ if(ts[k]){cb.checked=true;li.classList.add('done')}
+ cb.addEventListener('change',function(){li.classList.toggle('done',cb.checked);if(cb.checked)ts[k]=1;else delete ts[k];try{localStorage.setItem(tk,JSON.stringify(ts))}catch(e){}})});
 function rk(s){s=(s||'').toLowerCase();return (s in rank)?rank[s]:9}
 function val(td){if(!td)return '';var t=td.innerText.trim(),n=parseFloat(t.replace(/[%,\s]/g,''));
  if(/^-?[\d.,]+\s*%?$/.test(t)&&!isNaN(n))return n; var lo=t.toLowerCase(); return (lo in rank)?rank[lo]-100:lo;}
@@ -279,11 +351,10 @@ function val(td){if(!td)return '';var t=td.innerText.trim(),n=parseFloat(t.repla
   rc.textContent=n===rows.length?rows.length+' rows':n+' of '+rows.length+' rows';}
  inp.addEventListener('input',apply);var w=tb.parentNode;w.parentNode.insertBefore(bar,w);apply();
 });
-[].forEach.call(document.querySelectorAll('.gv'),function(c){var d=c.getAttribute('stroke-dasharray');c.setAttribute('stroke-dasharray','0 999');setTimeout(function(){c.setAttribute('stroke-dasharray',d)},80)});
 })();
 '@
 
-$PillCols = @('Severity', 'Status', 'Verdict', 'Exploited', 'Ransomware')
+$PillCols = @('Severity', 'Status', 'Verdict', 'Exploited', 'Ransomware', 'Priority')
 function ConvertTo-HtmlTable($Rows, [string[]]$Columns, [string[]]$Raw = @(), [string]$Empty = 'Nothing found.') {
     $Rows = @($Rows)
     if ($Rows.Count -eq 0) { return "<div class=""empty"">$(Enc $Empty)</div>" }
@@ -320,27 +391,17 @@ function ConvertTo-HtmlTable($Rows, [string[]]$Columns, [string[]]$Raw = @(), [s
     [void]$sb.Append('</tbody></table></div>')
     return $sb.ToString()
 }
-function New-Gauge([double]$Value, [string]$Label, [string]$Sub, [string]$Tone) {
-    $v = [Math]::Max(0, [Math]::Min(100, $Value))
-    $circ = 2 * [Math]::PI * 52
-    $dash = Format-Inv ($circ * $v / 100)
-    $tot = Format-Inv $circ
-    return "<div class=""gauge g-$Tone""><svg viewBox=""0 0 120 120"" role=""img"" aria-label=""$(Enc $Label) $([int]$v)""><circle class=""gt"" cx=""60"" cy=""60"" r=""52""/><circle class=""gv"" cx=""60"" cy=""60"" r=""52"" stroke-dasharray=""$dash $tot"" transform=""rotate(-90 60 60)""/><text x=""60"" y=""62"" class=""gn"">$([int]$v)</text><text x=""60"" y=""82"" class=""gl"">$(Enc $Sub)</text></svg><div class=""glabel"">$(Enc $Label)</div></div>"
-}
-function New-Kpi($Value, [string]$Label, [string]$Tone = 'gray', [string]$Href = '#') {
-    return "<a class=""kpi k-$Tone"" href=""$Href""><span class=""kv"">$(Enc $Value)</span><span class=""kl"">$(Enc $Label)</span></a>"
-}
-function New-Section([string]$Id, [string]$Icon, [string]$Title, [string]$Lead, [string]$Body, [string]$Count = '') {
+function New-Section([string]$Id, [string]$Title, [string]$Lead, [string]$Body, [string]$Count = '') {
     $cnt = ''; if ($Count -ne '') { $cnt = "<span class=""chip""><b>$(Enc $Count)</b></span>" }
     $ld = ''; if ($Lead) { $ld = "<p class=""lead"">$Lead</p>" }
-    return "<section class=""card"" id=""$Id""><div class=""shead""><span class=""sico"">$Icon</span><h2>$(Enc $Title)</h2>$cnt</div>$ld$Body</section>"
+    return "<section class=""card"" id=""$Id""><div class=""shead""><h2>$(Enc $Title)</h2>$cnt</div>$ld$Body</section>"
 }
 function New-Page([string]$Title, [string]$Brand, [string[]]$Nav, [string]$Body) {
     $navHtml = ($Nav | ForEach-Object { $p = $_ -split '\|', 2; "<a href=""#$($p[0])"">$(Enc $p[1])</a>" }) -join ''
     return @"
 <!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>$(Enc $Title)</title><script>$ReportHeadJs</script><style>$ReportCss</style></head><body>
-<header class="top"><div class="topin"><div class="brand"><span class="logo">PC</span>$(Enc $Brand)</div><nav>$navHtml</nav>
+<header class="top"><div class="topin"><div class="brand">$(Enc $Brand)</div><nav aria-label="Sections">$navHtml</nav>
 <button class="btn" type="button" onclick="setAll(true)">Expand all</button><button class="btn" type="button" onclick="setAll(false)">Collapse all</button>
 <button class="btn" type="button" onclick="toggleTheme()">Theme</button><button class="btn" type="button" onclick="window.print()">Print / PDF</button></div></header>
 <main>$Body</main><script>$ReportJs</script></body></html>
@@ -454,10 +515,32 @@ function Resolve-ExePath([string]$Path) {
     return $p
 }
 
+function Resolve-AppAlias([string]$Path) {
+    # A Store app launcher in %LOCALAPPDATA%\Microsoft\WindowsApps is a link (reparse tag 0x8000001B), not the
+    # program: the signed program is its target. Its data (shown by fsutil, no admin needed) is a version number,
+    # then NUL-separated UTF-16 strings: package, app id, target path.
+    if ($Path -notlike "$env:LOCALAPPDATA\Microsoft\WindowsApps\*") { return $null }
+    $out = @(fsutil reparsepoint query $Path 2>$null)
+    if (-not ($out -match '0x8000001b')) { return $null }
+    $b = [System.Collections.Generic.List[byte]]::new()
+    foreach ($line in $out) {
+        if ($line -match '^\s*[0-9a-f]{4}:\s+((?:[0-9a-f]{2}\s{1,2}){1,16})') {
+            foreach ($h in ($Matches[1] -split '\s+')) { if ($h) { $b.Add([Convert]::ToByte($h, 16)) } }
+        }
+    }
+    if ($b.Count -lt 8) { return $null }
+    $parts = [Text.Encoding]::Unicode.GetString($b.ToArray(), 4, $b.Count - 4) -split "`0"
+    # a link that points back into this folder is not followed (a crafted link could loop forever)
+    if ($parts.Count -ge 3 -and $parts[2] -match '^[A-Za-z]:\\' -and $parts[2] -notlike "$env:LOCALAPPDATA\Microsoft\WindowsApps\*") { return $parts[2] }
+    return $null
+}
+
 $SigCache = @{}
 function Get-Sig([string]$Path) {
     if (-not $Path) { return [pscustomobject]@{ Status = 'NoPath'; Signer = '' } }
     if ($SigCache.ContainsKey($Path)) { return $SigCache[$Path] }
+    $target = Resolve-AppAlias $Path
+    if ($target) { $SigCache[$Path] = Get-Sig $target; return $SigCache[$Path] }
     if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
         $r = [pscustomobject]@{ Status = 'FileMissing'; Signer = '' }
     } else {
@@ -470,6 +553,60 @@ function Get-Sig([string]$Path) {
     return $r
 }
 function Test-MsSigner([string]$Signer) { return [bool]($Signer -match '(?i)^Microsoft (Windows|Corporation)') }
+
+function Get-ClaudeAncestor($Proc) {
+    # Claude Code (claude.exe signed by Anthropic) within 4 parents. Each parent must have started before its child,
+    # otherwise its PID was reused by an unrelated program after the real parent exited.
+    $child = $Proc
+    for ($i = 0; $i -lt 4; $i++) {
+        $par = $procById[[int]$child.ParentProcessId]
+        if (-not $par -or -not $par.CreationDate -or -not $child.CreationDate -or $par.CreationDate -gt $child.CreationDate) { return $null }
+        if ($par.Name -eq 'claude.exe') {
+            $s = Get-Sig $par.ExecutablePath
+            if ($s.Status -eq 'Valid' -and $s.Signer -match '^Anthropic') { return $par }
+            return $null
+        }
+        $child = $par
+    }
+    return $null
+}
+
+function Get-ClaudeRun($Runs) {
+    # Same rule for processes that have exited: $Runs are objects with I (index), Pid and Time. Walks the Security
+    # log's process starts (4688, needs admin and process auditing) up to 4 parents to a claude.exe signed by
+    # Anthropic, and returns the indexes of the runs that reach one. Each step takes the newest start of that PID at
+    # or before the child's time: PIDs are reused within minutes. Asked by PID in batches - reading every start is minutes.
+    # shortcut: a program running as the same user can fake its parent (T1134.004), so a match lowers an item to Low, never hides it
+    $hit = [System.Collections.Generic.HashSet[int]]::new()
+    $level = @($Runs | Where-Object { $_.Pid } | ForEach-Object { [pscustomobject]@{ I = $_.I; Pid = [int64]$_.Pid; Time = $_.Time } })
+    for ($n = 0; $n -lt 4 -and $level.Count; $n++) {
+        $from = ($level | Measure-Object Time -Minimum).Minimum.AddDays(-1).ToUniversalTime().ToString('o')
+        $pids = @($level | ForEach-Object Pid | Sort-Object -Unique)
+        $starts = @{}
+        for ($j = 0; $j -lt $pids.Count; $j += 20) {   # the event log rejects a query with too many terms
+            $or = ($pids[$j..([Math]::Min($j + 19, $pids.Count - 1))] | ForEach-Object { "Data[@Name='NewProcessId']='0x{0:x}'" -f $_ }) -join ' or '
+            foreach ($e in @(Get-WinEvent -LogName Security -FilterXPath "*[System[EventID=4688 and TimeCreated[@SystemTime>='$from']] and EventData[$or]]" -ErrorAction SilentlyContinue)) {
+                $p = $e.Properties   # [4] NewProcessId, [7] creator PID, [13] ParentProcessName
+                $k = [int64]$p[4].Value
+                if (-not $starts.ContainsKey($k)) { $starts[$k] = [System.Collections.Generic.List[object]]::new() }
+                $starts[$k].Add([pscustomobject]@{ T = $e.TimeCreated; Ppid = [int64]$p[7].Value; Parent = [string]$p[13].Value })
+            }
+        }
+        $next = foreach ($c in $level) {
+            if (-not $starts.ContainsKey($c.Pid)) { continue }
+            $s = @($starts[$c.Pid] | Where-Object { $_.T -le $c.Time } | Sort-Object T -Descending)[0]
+            if (-not $s) { continue }
+            if ($s.Parent -and (Split-Path $s.Parent -Leaf) -eq 'claude.exe') {
+                $sig = Get-Sig $s.Parent
+                if ($sig.Status -eq 'Valid' -and $sig.Signer -match '^Anthropic') { [void]$hit.Add($c.I) }
+                continue
+            }
+            [pscustomobject]@{ I = $c.I; Pid = $s.Ppid; Time = $s.T }
+        }
+        $level = @($next)
+    }
+    return , $hit
+}
 
 function Test-Entry([string]$Command) {
     # Scores something that will run automatically
@@ -535,6 +672,21 @@ $DualUseRx   = '(?i)^(psexec|psexec64|psexesvc|paexec|procdump|procdump64|rclone
 $RatRx       = '(?i)(anydesk|teamviewer|rustdesk|screenconnect|connectwise control|splashtop|atera|ninjarmm|ninjaone|logmein|gotoassist|goto resolve|remote ?utilities|rutserv|rfusclient|remotepc|supremo|ammyy|ultravnc|tightvnc|realvnc|tigervnc|winvnc|dwservice|dwagent|meshagent|meshcentral|action1|simplehelp|zoho assist|getscreen|aeroadmin|netsupport|client32\.exe|radmin|parsec|level\.io|tactical ?rmm)'
 $TunnelRx    = '(?i)\b(ngrok|cloudflared|tailscale|zerotier|frpc|chisel|ligolo|localtonet|playit|pinggy)\b'
 
+# Known false alarms: exact fingerprints only (see the header). Then this repo's own scripts as they are on disk:
+# Windows logs a whole script file as one script block, so a logged block is excluded only if it IS that file.
+# Named files only, never every .ps1 in the folder - the scanner may sit in Downloads next to anything.
+foreach ($f in 'known-false-alarms.csv', 'known-false-alarms.local.csv') {
+    $p = Join-Path $PSScriptRoot $f
+    if (Test-Path -LiteralPath $p) {
+        foreach ($r in @(Import-Csv -LiteralPath $p)) { if ($r.Fingerprint -match '^[0-9a-f]{64}$') { $KnownGood[$r.Fingerprint.ToLower()] = $r.Reason } }
+    }
+}
+$ownScripts = @(Join-Path $PSScriptRoot 'pc_attack_surface_scan.ps1'; Join-Path $PSScriptRoot 'pc_beacon_monitor.ps1') +
+              @(Get-ChildItem -Path (Join-Path $PSScriptRoot '.claude\skills\*\scripts\*.ps1') -File | ForEach-Object FullName)
+foreach ($s in $ownScripts) {
+    if (Test-Path -LiteralPath $s -PathType Leaf) { $KnownGood[(Get-Fingerprint ([IO.File]::ReadAllText($s)))] = "this repo's own script ($(Split-Path $s -Leaf))" }
+}
+
 Write-Banner 'PC attack-surface & compromise scan  -  MITRE ATT&CK mapped' ("$env:COMPUTERNAME  |  admin: $isAdmin  |  lookback: $RecentDays days  |  read-only")
 if (-not $isAdmin) { Write-Host '  ! Not elevated: event logs, Prefetch, BAM, WMI and several settings will be skipped.' -ForegroundColor Yellow; Write-Host '    Re-run from an Administrator PowerShell for full coverage.' -ForegroundColor Yellow; Write-Host '' }
 
@@ -550,7 +702,7 @@ $uninstKeys = @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*',
 $installed = @(Get-ItemProperty -Path $uninstKeys | Where-Object { $_.DisplayName } | ForEach-Object {
     $d = $null
     if ($_.InstallDate -match '^\d{8}$') { try { $d = [datetime]::ParseExact($_.InstallDate, 'yyyyMMdd', $null) } catch { } }
-    [pscustomobject]@{ Name = $_.DisplayName; Publisher = $_.Publisher; Version = $_.DisplayVersion; Installed = $d; Location = $_.InstallLocation; Icon = $_.DisplayIcon }
+    [pscustomobject]@{ Name = $_.DisplayName; Publisher = $_.Publisher; Version = $_.DisplayVersion; Installed = $d; Location = $_.InstallLocation; Icon = $_.DisplayIcon; SizeKB = $_.EstimatedSize }
 })
 $recentInstalls = @($installed | Where-Object { $_.Installed -and $_.Installed -ge $cutoff } | Sort-Object Installed -Descending)
 Inv $T_PE "Software installed in the last $RecentDays days" $recentInstalls
@@ -867,10 +1019,12 @@ foreach ($p in $procs) {
     $sev = $null
     foreach ($h in (Get-LolbinHits $cmdLine)) { $reasons.Add($h); $sev = 'High' }
     if ($p.Name -match $OffensiveRx) { $reasons.Add('known attack/miner tool name'); $sev = 'High' }
+    $exeOk = $false   # validly signed, not masquerading, not an attack-tool name: only its command line raised the flag
     if ($p.ExecutablePath) {
         $sig = Get-Sig $p.ExecutablePath
+        $exeOk = $sig.Status -eq 'Valid' -and $p.Name -notmatch $OffensiveRx
         if ($sysNames -contains $p.Name.ToLower() -and $p.ExecutablePath -notlike "$env:SystemRoot\*") {
-            $reasons.Add('system process name running outside Windows folder (masquerading)'); $sev = 'High'
+            $reasons.Add('system process name running outside Windows folder (masquerading)'); $sev = 'High'; $exeOk = $false
         }
         $inUser = $p.ExecutablePath -match $UserWritableRx
         if ($sig.Status -eq 'HashMismatch') { $reasons.Add('signature BROKEN'); $sev = 'High' }
@@ -888,7 +1042,14 @@ foreach ($p in $procs) {
         if ($p.ExecutablePath) { [void]$FlaggedPaths.Add($p.ExecutablePath) }
         $parent = $procById[[int]$p.ParentProcessId]
         $pn = ''; if ($parent) { $pn = $parent.Name }
-        Flag $sev $T_EX 'T1059 / T1036 Suspicious process' "$($p.Name) (PID $($p.ProcessId), parent $pn)" "$($p.ExecutablePath) | $($reasons -join '; ') | $(Get-ShortText $cmdLine 200)" 'Get-FileHash the file and search the hash on VirusTotal. Keep it running if you want a professional to examine it; otherwise disconnect from the network.'
+        $act = 'Get-FileHash the file and search the hash on VirusTotal. Keep it running if you want a professional to examine it; otherwise disconnect from the network.'
+        # Claude Code runs its commands through PowerShell with encoded/Invoke-Expression wrappers. Labelled and
+        # lowered, not hidden: Claude Code can be talked into running a bad command (e.g. by a downloaded project).
+        if ($exeOk -and (Get-ClaudeAncestor $p)) {
+            $sev = 'Low'; $pn += ', started by Claude Code'
+            $act = 'Started by Claude Code (claude.exe signed by Anthropic). Check the command is one you or Claude meant to run.'
+        }
+        Flag $sev $T_EX 'T1059 / T1036 Suspicious process' "$($p.Name) (PID $($p.ProcessId), parent $pn)" "$($p.ExecutablePath) | $($reasons -join '; ') | $(Get-ShortText $cmdLine 200)" $act
     }
     # Office/browser/PDF spawning shells = classic exploit/macro chain
     $parentP = $procById[[int]$p.ParentProcessId]
@@ -1515,14 +1676,24 @@ if (-not $SkipEventLogs) {
         $d = Get-EvtData $e
         $id = if ($d['ScriptBlockId']) { $d['ScriptBlockId'] } else { [string]$e.RecordId }
         if (-not $sbParts.Contains($id)) { $sbParts[$id] = [System.Collections.Generic.List[object]]::new() }
-        $sbParts[$id].Add([pscustomobject]@{ N = [int]$d['MessageNumber']; Text = $d['ScriptBlockText']; Time = $e.TimeCreated })
+        $sbParts[$id].Add([pscustomobject]@{ N = [int]$d['MessageNumber']; Text = $d['ScriptBlockText']; Time = $e.TimeCreated; Pid = $e.ProcessId })
     }
+    $sbRuns = [System.Collections.Generic.List[object]]::new()
     foreach ($parts in $sbParts.Values) {  # one finding per script, not per logged part
         $sorted = @($parts | Sort-Object N -Unique)
         $text = -join @($sorted | ForEach-Object { $_.Text })
         # shortcut: text match is spoofable, so these are summarised below rather than dropped
         if ($text -match '__cmdletization_|PowerShell\.Cmdletization') { $cdxmlSb++; continue }
-        Flag 'High' $T_EX 'T1059.001 Suspicious PowerShell (Windows-flagged)' "Script block $($sorted[0].Time)" (Get-ShortText $text 350) 'Windows itself marked this script as suspicious. Identify where it came from (Path field in Event Viewer).'
+        # fingerprint of the whole script, not of the shortened text in the report
+        $sbRuns.Add([pscustomobject]@{ I = $sbRuns.Count; Text = $text; Fp = (Get-Fingerprint $text); Time = $sorted[0].Time; Pid = $sorted[0].Pid })
+    }
+    $byClaude = Get-ClaudeRun @($sbRuns | Where-Object { -not $KnownGood.ContainsKey($_.Fp) })
+    foreach ($r in $sbRuns) {
+        if ($byClaude.Contains($r.I)) {
+            Flag 'Low' $T_EX 'T1059.001 Suspicious PowerShell (Windows-flagged)' "Script block $($r.Time), started by Claude Code" (Get-ShortText $r.Text 350) 'Started by Claude Code (Security log: its process descends from claude.exe signed by Anthropic). Check the command is one you or Claude meant to run.' $r.Fp
+        } else {
+            Flag 'High' $T_EX 'T1059.001 Suspicious PowerShell (Windows-flagged)' "Script block $($r.Time)" (Get-ShortText $r.Text 350) 'Windows itself marked this script as suspicious. Identify where it came from (Path field in Event Viewer).' $r.Fp
+        }
     }
     if ($cdxmlSb) { Flag 'Low' $T_EX 'T1059.001 Suspicious PowerShell (Windows-flagged)' "$cdxmlSb CDXML module wrapper(s)" 'PowerShell auto-generates these when built-in Net*/Defender cmdlets load (this scan does too). Usually benign.' 'Only investigate if they appear at times nobody was running PowerShell tools.' }
     foreach ($e in (Get-Evt 'Microsoft-Windows-Bits-Client/Operational' @(59) 300)) {
@@ -2197,6 +2368,7 @@ if (-not $SkipWinget) {
 # ---- unused apps: last run from Prefetch (by exe name), BAM (by path), running processes and services
 $UnusedDays = 90
 $lastUsedRows = [System.Collections.Generic.List[object]]::new()
+$UnusedApps = [System.Collections.Generic.List[object]]::new()
 if ($pfFiles.Count -eq 0) {
     AppCheck 'Unused apps' 'Last used' 'Unknown' 'Prefetch not readable' 'Re-run elevated to see which apps have not been used.'
 } else {
@@ -2225,6 +2397,7 @@ if ($pfFiles.Count -eq 0) {
         $lastUsedRows.Add([pscustomobject]@{ App = $i.Name; Version = $i.Version; LastUsed = $last; Folder = $loc })
         if (-not $last -or $last -lt $started.AddDays(-$UnusedDays)) {
             $when = if ($last) { "Last run $($last.ToString('yyyy-MM-dd'))" } else { "No run recorded since $($pfSince.ToString('yyyy-MM-dd'))" }
+            $UnusedApps.Add([pscustomobject]@{ App = $i.Name; Version = $i.Version; Publisher = $i.Publisher; LastUsed = $when; SizeMB = $(if ($i.SizeKB -gt 0) { [int]($i.SizeKB / 1024) }) })
             AppCheck $i.Name 'Not used recently' 'Warn' $when "Unused for $UnusedDays+ days: uninstall it if you do not need it (Settings > Apps > Installed apps). Every unused app is one more thing to patch."
         }
     }
@@ -2289,7 +2462,7 @@ $CpeMap = @(
     @{ Rx = '^WireGuard';                             Cpe = @('wireguard:wireguard') }
     @{ Rx = '^(Oracle VM )?VirtualBox';               Cpe = @('oracle:vm_virtualbox') }
     @{ Rx = '^VMware Workstation';                    Cpe = @('vmware:workstation') }
-    @{ Rx = '^Microsoft Teams';                       Cpe = @('microsoft:teams') }
+    @{ Rx = '^Microsoft Teams(?! Meeting Add-in)';    Cpe = @('microsoft:teams') }   # the Office add-in has its own version scheme (1.x), not Teams' CVE versions
     @{ Rx = '^(Microsoft )?SQL Server Management Studio'; Cpe = @('microsoft:sql_server_management_studio') }
     @{ Rx = '^Azure Data Studio';                     Cpe = @('microsoft:azure_data_studio') }
     @{ Rx = '^Microsoft Azure CLI';                   Cpe = @('microsoft:azure_cli') }
@@ -2505,7 +2678,9 @@ if (-not $SkipCveLookup) {
         foreach ($k in $kev.Values) {
             $kp = ([string]$k.product).ToLower() -replace '[^a-z0-9]', ''
             $kv = ([string]$k.vendorProject).ToLower() -replace '[^a-z0-9]', ''
-            if ($kp.Length -lt 4 -or [string]$k.product -match $skipKev) { continue }
+            # product = a multi-product vendor (CVE-2026-42897, an Exchange flaw listed as product "Microsoft") would match all its apps;
+            # single-product vendors (7-Zip, Notepad++, Git) still match
+            if ($kp.Length -lt 4 -or ($kp -eq $kv -and $kv -match '^(microsoft|apache|google|apple|adobe|oracle|cisco|ibm)$') -or [string]$k.product -match $skipKev) { continue }
             foreach ($i in $instNorm) {
                 if ($i.N.Contains($kp) -and ($i.N.Contains($kv) -or $i.P.Contains($kv))) {
                     $KevHintRows.Add([pscustomobject]@{ App = $i.E.Name; Version = $i.E.Version; CVE = [string]$k.cveID; Name = [string]$k.vulnerabilityName
@@ -2690,6 +2865,248 @@ $s = 'Warn'; if ($shadowCount -gt 0) { $s = 'Pass' } elseif ($shadowCount -lt 0)
 Check 'Shadow copies / restore points exist' $s "shadow copies: $shadowCount" 'Turn on System Protection for C: and keep an OFFLINE or immutable backup (external drive unplugged, or versioned cloud backup).' 'T1490, T1486'
 Check 'Accounts: passkeys / app-based 2FA everywhere' 'Unknown' 'cannot be checked locally' 'Email, Microsoft, Google, GitHub, cloud consoles, banking, domain registrar. Infostealers bypass SMS codes by stealing session cookies, so also sign out of all sessions after any scare.' 'T1539, T1078'
 
+# Windows updates still waiting, as of Windows' own last check: its cached results (Online = $false), so no network
+$WuRows = @()
+try {
+    $wuLast = (New-Object -ComObject Microsoft.Update.AutoUpdate).Results.LastSearchSuccessDate   # UTC
+    $wuSearch = (New-Object -ComObject Microsoft.Update.Session).CreateUpdateSearcher(); $wuSearch.Online = $false
+    $WuRows = @(foreach ($u in $wuSearch.Search('IsInstalled=0 and IsHidden=0').Updates) {
+        [pscustomobject]@{ Title = $u.Title; Category = (@($u.Categories | ForEach-Object { $_.Name }) -join ', '); Severity = [string]$u.MsrcSeverity; Released = $u.LastDeploymentChangeTime.ToString('yyyy-MM-dd') } })
+    $wuSec = @($WuRows | Where-Object { $_.Severity -or $_.Category -match 'Security' })
+    $wuOld = @($wuSec | Where-Object { [datetime]$_.Released -lt (Get-Date).AddDays(-14) })
+    $wuDrv = @($WuRows | Where-Object { $_.Category -match 'Driver' }).Count
+    $wuOther = $WuRows.Count - $wuSec.Count - $wuDrv
+    $wuAge = -1; if ($wuLast -is [datetime] -and $wuLast.Year -gt 2000) { $wuAge = [int]((Get-Date).ToUniversalTime() - $wuLast).TotalDays }
+    $s = 'Pass'; if ($wuOld.Count) { $s = 'Fail' } elseif ($wuSec.Count -or $wuOther -gt 0 -or $wuAge -lt 0 -or $wuAge -gt 7) { $s = 'Warn' }
+    Check 'Windows updates: nothing waiting' $s "Windows last checked $(if ($wuAge -ge 0) { "$wuAge day(s) ago" } else { 'never' }); waiting: $($wuSec.Count) security, $wuOther other, $wuDrv optional driver" 'Settings > Windows Update > Check for updates, install, restart. Security updates waiting 14+ days mean updates are failing or paused.' 'T1203, T1068, T1190'
+} catch { Check 'Windows updates: nothing waiting' 'Unknown' "Windows Update did not answer: $($_.Exception.Message)" 'Settings > Windows Update.' 'T1203, T1068, T1190' }
+try {
+    $mu = @((New-Object -ComObject Microsoft.Update.ServiceManager).Services | Where-Object { $_.ServiceID -eq '7971f918-a847-4430-9279-4a52d1efe18d' }).Count -gt 0
+    $s = 'Warn'; if ($mu) { $s = 'Pass' }
+    Check 'Updates for other Microsoft products' $s $(if ($mu) { 'On' } else { 'Off' }) 'Settings > Windows Update > Advanced options > Receive updates for other Microsoft products: On.' 'T1203'
+    # Store app updates are listed in Windows Update's history under the app's Store id (9xxxxxxxxxxx-...)
+    $storeLast = @((New-Object -ComObject Microsoft.Update.Session).CreateUpdateSearcher().QueryHistory(0, 300) | Where-Object { $_.Title -match '^(9[A-Z0-9]{11}|XP[A-Z0-9]{10})-' -and $_.ResultCode -eq 2 })[0]
+    $storePol = Get-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\WindowsStore' 'AutoDownload'
+    $s = 'Pass'; if ($storePol -eq 2) { $s = 'Fail' }
+    Check 'Store app updates' $s "$(if ($storePol -eq 2) { 'turned off by policy; ' })last Store app update: $(if ($storeLast) { $storeLast.Date.ToLocalTime().ToString('yyyy-MM-dd') } else { 'none recorded' })" 'Microsoft Store > profile > Settings > App updates: On.' 'T1203'
+} catch { }
+$tpm = $null; try { $tpm = Get-Tpm -ErrorAction Stop } catch { }
+if ($tpm) {
+    $spec = [string](Get-CimInstance -Namespace root\cimv2\Security\MicrosoftTpm -ClassName Win32_Tpm -ErrorAction SilentlyContinue).SpecVersion
+    $s = 'Fail'; if ($tpm.TpmPresent -and $tpm.TpmReady -and $spec -match '^2\.0') { $s = 'Pass' } elseif ($tpm.TpmPresent) { $s = 'Warn' }
+    Check 'TPM 2.0 on' $s $(if (-not $tpm.TpmPresent) { 'No TPM found: off in the firmware setup, or not fitted' } else { "present, ready=$($tpm.TpmReady)$(if ($spec) { ", version $(($spec -split ',')[0])" })" }) 'Turn on the firmware TPM (Intel PTT or AMD fTPM) in the BIOS/UEFI setup. BitLocker and Windows Hello keep their keys in it.' 'T1005, T1552.004'
+} else { Check 'TPM 2.0 on' 'Unknown' 'needs admin' 'Run elevated.' 'T1005' }
+$em = $null; try { $em = Get-ProcessMitigation -System -ErrorAction Stop } catch { }
+if ($em) {
+    # "NOTSET" means Windows' default, which is on for all of these
+    $off = @(@{ N = 'DEP'; V = $em.DEP.Enable }, @{ N = 'CFG'; V = $em.CFG.Enable }, @{ N = 'bottom-up ASLR'; V = $em.ASLR.BottomUp }, @{ N = 'high-entropy ASLR'; V = $em.ASLR.HighEntropy },
+             @{ N = 'SEHOP'; V = $em.SEHOP.Enable }, @{ N = 'heap integrity'; V = $em.Heap.TerminateOnError } | Where-Object { "$($_.V)" -eq 'OFF' } | ForEach-Object { $_.N })
+    $s = 'Pass'; if ($off) { $s = 'Fail' }
+    Check 'Exploit protection (system)' $s $(if ($off) { "turned off: $($off -join ', ')" } else { 'DEP, CFG, ASLR, SEHOP and heap checks at Windows defaults (on)' }) 'Windows Security > App & browser control > Exploit protection settings > System settings: "Use default (On)" for each.' 'T1203, T1068'
+}
+$kss = Get-RegValue 'HKLM:\SYSTEM\CurrentControlSet\Control\DeviceGuard\Scenarios\KernelShadowStacks' 'Enabled'
+$s = 'Warn'; if ($kss -eq 1) { $s = 'Pass' }
+Check 'Kernel-mode stack protection' $s $(if ($kss -eq 1) { 'On' } else { 'Off' }) 'Windows Security > Device security > Core isolation > Kernel-mode Hardware-enforced Stack Protection. Needs Memory integrity and a CPU with CET (Intel 11th gen or AMD Zen 3 and newer).' 'T1068, T1014'
+$sac = Get-RegValue 'HKLM:\SYSTEM\CurrentControlSet\Control\CI\Policy' 'VerifiedAndReputablePolicyState'
+if ($null -ne $sac) {
+    $s = 'Warn'; if ($sac -in 1, 2) { $s = 'Pass' }
+    Check 'Smart App Control' $s "$(@{ 0 = 'Off'; 1 = 'On'; 2 = 'Evaluation (Windows turns it on if it suits this PC)' }[[int]$sac])" 'Windows Security > App & browser control > Smart App Control. If Windows does not offer to turn it on, it needs a clean install. It can block unsigned developer tools.' 'T1204.002'
+}
+$dev = Get-RegValue 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock' 'AllowDevelopmentWithoutDevLicense'
+$s = 'Pass'; if ($dev -eq 1) { $s = 'Warn' }
+Check 'Developer Mode off' $s $(if ($dev -eq 1) { 'On' } else { 'Off' }) 'Settings > System > For developers > Developer Mode: Off, unless you build or sideload apps.' 'T1204.002'
+$rc = $null; try { $rc = [string](Get-WindowsOptionalFeature -Online -FeatureName Recall -ErrorAction Stop).State } catch { }
+$rcOff = (Get-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsAI' 'DisableAIDataAnalysis') -eq 1 -or (Get-RegValue 'HKCU:\SOFTWARE\Policies\Microsoft\Windows\WindowsAI' 'DisableAIDataAnalysis') -eq 1
+$s = 'Pass'; if ($rc -and $rc -notmatch '^Disabled' -and -not $rcOff) { $s = 'Warn' }
+Check 'Recall off' $s $(if ($rc) { "feature $rc" } else { 'not on this PC' }) 'Settings > Privacy & security > Recall & snapshots: Off (it keeps searchable snapshots of your screen), or remove the Recall feature.' 'T1113, T1005'
+$np = @(Get-NetConnectionProfile -ErrorAction SilentlyContinue)
+if ($np) {
+    $s = 'Pass'; if (@($np | Where-Object { "$($_.NetworkCategory)" -eq 'Private' })) { $s = 'Warn' }
+    Check 'Networks set to Public' $s (($np | ForEach-Object { "$($_.InterfaceAlias): $($_.NetworkCategory)" }) -join '; ') 'Private turns on discovery and sharing rules: keep it only for your own home network. Settings > Network & internet > (network) > Network profile type: Public.' 'T1046, T1021.002'
+}
+# Windows Hello: dsregcmd's "User State" section says whether this user has a Hello key (NgcSet)
+$ngc = $null; $inUser = $false
+foreach ($l in @(dsregcmd /status 2>$null)) { if ($l -match '^\s*\|\s*User State') { $inUser = $true } elseif ($l -match '^\s*\|') { $inUser = $false } elseif ($inUser -and $l -match 'NgcSet\s*:\s*(\w+)') { $ngc = $Matches[1] } }
+if ($ngc) { $s = 'Warn'; if ($ngc -eq 'YES') { $s = 'Pass' }; Check 'Windows Hello sign-in' $s "NgcSet=$ngc" 'Settings > Accounts > Sign-in options: set up a PIN, face or fingerprint. A Windows Hello PIN works only on this PC, unlike your account password.' 'T1110, T1078' }
+# saved Wi-Fi profiles: Windows' own XML copies, read for the security type only (key material is never read out)
+$wlDir = Join-Path $env:ProgramData 'Microsoft\Wlansvc\Profiles\Interfaces'
+if ($isAdmin -and (Test-Path -LiteralPath $wlDir)) {
+    $open = @(Get-ChildItem -LiteralPath $wlDir -Recurse -Filter *.xml -ErrorAction SilentlyContinue | ForEach-Object {
+        try { $x = [xml](Get-Content -Raw -LiteralPath $_.FullName); if ([string]$x.WLANProfile.MSM.security.authEncryption.authentication -eq 'open') { "$($x.WLANProfile.name) ($($x.WLANProfile.connectionMode))" } } catch { } })
+    $s = 'Pass'; if ($open) { $s = 'Warn' }
+    Check 'Saved open Wi-Fi networks' $s $(if ($open) { $open -join '; ' } else { 'none' }) 'Settings > Network & internet > Wi-Fi > Manage known networks: forget open networks, or untick Connect automatically.' 'T1557'
+}
+
+# Microsoft security baseline (README: download it into baselines\ next to this script). Its files are only read.
+function Read-PolFile([string]$Path) {
+    # registry.pol: 'PReg', version, then [key;name;type;size;data] in UTF-16LE
+    $b = [IO.File]::ReadAllBytes($Path); $u = [Text.Encoding]::Unicode; $i = 8
+    if ($b.Length -lt 8 -or [Text.Encoding]::ASCII.GetString($b, 0, 4) -ne 'PReg') { return }
+    while ($i + 1 -lt $b.Length -and $b[$i] -eq 0x5B -and $b[$i + 1] -eq 0) {
+        $i += 2; $f = @()
+        foreach ($k in 1, 2) { $s = $i; while ($i + 1 -lt $b.Length -and ($b[$i] -or $b[$i + 1])) { $i += 2 }; $f += $u.GetString($b, $s, $i - $s); $i += 4 }
+        $type = [BitConverter]::ToUInt32($b, $i); $size = [int][BitConverter]::ToUInt32($b, $i + 6); $i += 12
+        $d = [byte[]]::new($size); [Array]::Copy($b, $i, $d, 0, $size); $i += $size + 2
+        $v = switch ($type) {
+            4  { if ($size -ge 4) { [string][BitConverter]::ToUInt32($d, 0) } }
+            11 { if ($size -ge 8) { [string][BitConverter]::ToUInt64($d, 0) } }
+            7  { @($u.GetString($d) -split "`0" | Where-Object { $_ }) -join ', ' }
+            3  { -join @($d | ForEach-Object { $_.ToString('x2') }) }
+            default { $u.GetString($d).TrimEnd([char]0) }
+        }
+        [pscustomobject]@{ Key = $f[0]; Name = $f[1]; Value = [string]$v }
+    }
+}
+function Read-Inf([string]$Path) {
+    $r = @{}; $sec = ''
+    foreach ($l in (Get-Content -LiteralPath $Path)) {
+        if ($l -match '^\s*\[(.+)\]\s*$') { $sec = $Matches[1]; $r[$sec] = [ordered]@{} }
+        elseif ($sec -and $l -match '^\s*([^=;]+?)\s*=\s*(.*?)\s*$') { $r[$sec][$Matches[1]] = $Matches[2] }
+    }
+    return $r
+}
+function Format-RegData($v) {
+    if ($null -eq $v) { return $null }
+    if ($v -is [byte[]]) { return -join @($v | ForEach-Object { $_.ToString('x2') }) }
+    if ($v -is [array]) { return (@($v) -join ', ') }
+    if ($v -is [int]) { return [string][BitConverter]::ToUInt32([BitConverter]::GetBytes($v), 0) }
+    return [string]$v
+}
+function Get-SidSet([string]$List) {
+    # "*S-1-5-32-544,Guest" -> sorted SIDs, so an account written as a name or as a SID compares equal
+    (@($List -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ } | ForEach-Object {
+        $a = $_; if ($a.StartsWith('*')) { $a.Substring(1) } else { try { ([Security.Principal.NTAccount]$a).Translate([Security.Principal.SecurityIdentifier]).Value } catch { $a } }
+    }) | Sort-Object -Unique) -join ','
+}
+function Get-SidNames([string]$Sids) {
+    if (-not $Sids) { return '(nobody)' }
+    (@($Sids -split ',' | ForEach-Object { $s = $_; try { ([Security.Principal.SecurityIdentifier]$s).Translate([Security.Principal.NTAccount]).Value -replace '^(BUILTIN|NT AUTHORITY)\\', '' } catch { $s } })) -join ', '
+}
+function Read-BaselineNames([string]$Xlsx) {
+    # the baseline's spreadsheet: registry value -> "policy path > setting name" (user rights have no registry value)
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $names = @{}; $z = [IO.Compression.ZipFile]::OpenRead($Xlsx)
+    try {
+        $read = { param($n) $e = $z.GetEntry($n); if ($e) { $r = [IO.StreamReader]::new($e.Open()); try { $r.ReadToEnd() } finally { $r.Dispose() } } }
+        $str = @(([xml](& $read 'xl/sharedStrings.xml')).sst.si | ForEach-Object { $_.InnerText })
+        $rels = @{}; foreach ($r in ([xml](& $read 'xl/_rels/workbook.xml.rels')).Relationships.Relationship) { $rels[$r.Id] = $r.Target }
+        foreach ($sh in ([xml](& $read 'xl/workbook.xml')).workbook.sheets.sheet) {
+            if ($sh.name -notin 'Computer', 'User', 'Security Template') { continue }
+            $col = @{}
+            foreach ($r in @(([xml](& $read ('xl/' + $rels[$sh.GetAttribute('id', 'http://schemas.openxmlformats.org/officeDocument/2006/relationships')]))).worksheet.sheetData.row)) {
+                $v = @{}; foreach ($c in $r.c) { $v[$c.r -replace '\d', ''] = $(if ($c.t -eq 's') { $str[[int]$c.v] } elseif ($c.t -eq 'inlineStr') { $c.is.InnerText } else { [string]$c.v }) }
+                if (-not $col.Count) { foreach ($k in $v.Keys) { $col[[string]$v[$k]] = $k }; continue }   # header row
+                $label = "$($v[$col['Policy Path']]) > $($v[$col['Policy Setting Name']])"
+                foreach ($reg in ([string]$v[$col['Registry Information']]) -split '\r?\n') {
+                    $reg = $reg.Trim() -replace '^MACHINE\\', 'HKLM\'
+                    if ($reg -match '^(HKLM|HKCU)\\.+!.+$') { $names[$reg.ToLower()] = $label }
+                    elseif ($reg -match '^(HKLM\\.+)\\([^\\]+)$') { $names["$($Matches[1])!$($Matches[2])".ToLower()] = $label }
+                }
+            }
+        }
+    } finally { $z.Dispose() }
+    return $names
+}
+function Compare-Baseline([string]$Top) {
+    # every policy set (GPO backup) in one extracted baseline folder, compared with this PC
+    $gpos = @(Get-ChildItem -LiteralPath $Top -Recurse -Filter bkupInfo.xml -ErrorAction SilentlyContinue | ForEach-Object {
+        [pscustomobject]@{ Name = [string]([xml](Get-Content -Raw -LiteralPath $_.FullName)).SelectSingleNode('//*[local-name()="GPODisplayName"]').InnerText; Dir = $_.Directory.FullName } })
+    if (-not $gpos) { return $null }
+    $top = $Top
+    # Microsoft's install script for PCs outside a domain applies every set, then relaxes these: either value is fine
+    $relaxed = @{}
+    foreach ($f in @(Get-ChildItem -LiteralPath $top -Recurse -Filter 'DeltaForNonDomainJoined.txt')) {
+        $l = @(Get-Content -LiteralPath $f.FullName | Where-Object { $_ -match '\S' -and $_ -notmatch '^\s*;' })
+        for ($k = 0; $k + 3 -lt $l.Count; $k += 4) { $h = if ($l[$k] -eq 'User') { 'HKCU' } else { 'HKLM' }; $relaxed["$h\$($l[$k+1])!$($l[$k+2])".ToLower()] = $l[$k+3] -replace '^\w+:', '' }
+    }
+    foreach ($f in @(Get-ChildItem -LiteralPath $top -Recurse -Filter 'DeltaForNonDomainJoined.inf')) {
+        $pr = (Read-Inf $f.FullName)['Privilege Rights']; if ($pr) { foreach ($k in @($pr.Keys)) { $relaxed["right!$k".ToLower()] = Get-SidSet $pr[$k] } }
+    }
+    $names = @{}   # the documentation spreadsheets; ones listing only changes between versions have no Computer/User sheet
+    foreach ($xl in @(Get-ChildItem -LiteralPath $top -Recurse -Filter '*.xlsx')) { try { $n = Read-BaselineNames $xl.FullName; foreach ($k in $n.Keys) { $names[$k] = $n[$k] } } catch { } }
+    $sec = $null; $auditNow = @{}
+    if ($isAdmin) {   # account policies and user rights: secedit's export, to a temp file that is removed
+        $tmp = Join-Path $env:TEMP "pss-secedit-$([guid]::NewGuid().ToString('N'))"
+        try { secedit /export /cfg "$tmp.inf" /areas SECURITYPOLICY USER_RIGHTS /log "$tmp.log" /quiet | Out-Null; if (Test-Path -LiteralPath "$tmp.inf") { $sec = Read-Inf "$tmp.inf" } }
+        finally { Remove-Item -LiteralPath "$tmp.inf", "$tmp.log" -Force -ErrorAction SilentlyContinue }
+        foreach ($r in @(auditpol /get /category:* /r 2>$null | Where-Object { $_ } | ConvertFrom-Csv)) { if ($r.'Subcategory GUID') { $auditNow[$r.'Subcategory GUID'.Trim('{}').ToLower()] = $r.'Inclusion Setting' } }
+    }
+    $cgLicensed = (Get-CimInstance Win32_OperatingSystem).Caption -match 'Enterprise|Server|(?<!Pro )Education'
+    $rows = [System.Collections.Generic.List[object]]::new(); $skipped = @()
+    $add = { param($Set, $Area, $Setting, $Want, $Now, [bool]$Ok)
+        $res = if ($Ok) { 'Match' } elseif ($null -eq $Now) { 'Not set' } else { 'Differs' }
+        $rows.Add([pscustomobject]@{ Result = $res; Set = $Set; Area = $Area; Setting = $Setting; Baseline = $Want; Now = $(if ($null -eq $Now) { '(not set)' } else { $Now }) }) }
+    foreach ($g in @($gpos | Sort-Object Name)) {
+        if ($g.Name -match 'Defender Antivirus' -and $thirdPartyAv) { $skipped += 'Defender Antivirus (another antivirus is active)'; continue }
+        if ($g.Name -match 'Credential Guard' -and -not $cgLicensed) { $skipped += 'Credential Guard (needs Enterprise or Education)'; continue }
+        $set = $g.Name -replace '^MSFT\s+', '' -replace '^(Windows 11 \d{2}H\d|Microsoft 365 Apps v\d+|Edge Version \d+) - ', ''
+        if ($set -eq 'Domain Security') { $set = 'Domain Security (local accounts)' }
+        $m = Join-Path $g.Dir 'DomainSysvol\GPO'
+        foreach ($p in @(@{ F = "$m\Machine\registry.pol"; H = 'HKLM' }, @{ F = "$m\User\registry.pol"; H = 'HKCU' })) {
+            if (-not (Test-Path -LiteralPath $p.F)) { continue }
+            foreach ($e in @(Read-PolFile $p.F)) {
+                $name = $e.Name; $absent = $name.StartsWith('**del.')
+                if ($absent) { $name = $name.Substring(6) } elseif (-not $name -or $name.StartsWith('**')) { continue }
+                $id = "$($p.H)\$($e.Key)!$name".ToLower()
+                $now = Format-RegData (Get-RegValue "$($p.H):\$($e.Key)" $name)
+                $ok = if ($absent) { $null -eq $now } else { $now -eq $e.Value -or ($relaxed.ContainsKey($id) -and $now -eq $relaxed[$id]) }
+                & $add $set 'Policy' $(if ($names[$id]) { $names[$id] } else { "$($p.H)\$($e.Key)\$name" }) $(if ($absent) { '(not set)' } else { $e.Value }) $now $ok
+            }
+        }
+        $inf = "$m\Machine\microsoft\windows nt\SecEdit\GptTmpl.inf"
+        if (Test-Path -LiteralPath $inf) {
+            $t = Read-Inf $inf
+            if ($t['Registry Values']) { foreach ($k in @($t['Registry Values'].Keys)) {   # MACHINE\key\name=type,data
+                $kk = $k -replace '^MACHINE\\', ''; $key = Split-Path $kk -Parent; $name = Split-Path $kk -Leaf
+                $want = (@(([string]$t['Registry Values'][$k] -split ',', 2)[1] -split ',') | ForEach-Object { $_.Trim('"') }) -join ', '
+                $id = "hklm\$key!$name".ToLower(); $now = Format-RegData (Get-RegValue "HKLM:\$key" $name)
+                & $add $set 'Security option' $(if ($names[$id]) { $names[$id] } else { "HKLM\$kk" }) $want $now ($now -eq $want)
+            } }
+            $sa = if ($sec) { $sec['System Access'] }
+            if ($sec -and $t['System Access']) { foreach ($k in @($t['System Access'].Keys)) { $now = if ($sa) { $sa[$k] }; & $add $set 'Account policy' $k $t['System Access'][$k] $now ($now -eq $t['System Access'][$k]) } }
+            $pr = if ($sec) { $sec['Privilege Rights'] }
+            if ($sec -and $t['Privilege Rights']) { foreach ($k in @($t['Privilege Rights'].Keys)) {
+                $want = Get-SidSet $t['Privilege Rights'][$k]; $now = Get-SidSet $(if ($pr) { [string]$pr[$k] })   # a right nobody holds is left out of the export
+                $ok = $now -eq $want -or ($relaxed.ContainsKey("right!$k".ToLower()) -and $now -eq $relaxed["right!$k".ToLower()])
+                & $add $set 'User right' $k (Get-SidNames $want) (Get-SidNames $now) $ok
+            } }
+        }
+        $aud = "$m\Machine\microsoft\windows nt\Audit\audit.csv"
+        if ((Test-Path -LiteralPath $aud) -and $auditNow.Count) { foreach ($a in @(Import-Csv -LiteralPath $aud)) {
+            if (-not $a.'Subcategory GUID') { continue }
+            $want = $a.'Inclusion Setting'; $now = $auditNow[$a.'Subcategory GUID'.Trim('{}').ToLower()]
+            # more auditing than the baseline asks for is fine
+            $ok = $null -ne $now -and $(if ($want -eq 'No Auditing') { $now -eq 'No Auditing' } else { -not @('Success', 'Failure' | Where-Object { $want -match $_ -and $now -notmatch $_ }) })
+            & $add $set 'Audit' $a.Subcategory $want $now $ok
+        } }
+    }
+    return [pscustomobject]@{ Rows = $rows; Skipped = $skipped }
+}
+$BaselineRows = [System.Collections.Generic.List[object]]::new()
+$osVer = [string](Get-RegValue 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' 'DisplayVersion')
+$blRoot = Join-Path $PSScriptRoot 'baselines'
+$blDirs = @(if (Test-Path -LiteralPath $blRoot) { Get-ChildItem -LiteralPath $blRoot -Directory })
+$officeOn = (Test-Path 'HKLM:\SOFTWARE\Microsoft\Office\ClickToRun\Configuration') -or (Test-Path 'HKLM:\SOFTWARE\Microsoft\Office\16.0\Common\InstallRoot')
+# one folder per product, as extracted from Microsoft's zip: Windows for this PC's version (else the newest), Edge and 365 Apps newest
+foreach ($bp in @(@{ L = 'Windows 11'; Rx = '^Windows 11 v(\d{2}H\d)'; Want = $osVer; Use = $true }, @{ L = 'Microsoft Edge'; Rx = '^Microsoft Edge v(\d+)'; Use = $true },
+                  @{ L = 'Microsoft 365 Apps'; Rx = '^Microsoft 365 Apps for Enterprise (\d+)'; Use = $officeOn })) {
+    $c = @($blDirs | Where-Object { $_.Name -match $bp.Rx } | ForEach-Object { [void]($_.Name -match $bp.Rx); [pscustomobject]@{ Dir = $_; Ver = $Matches[1] } } | Sort-Object { [int]($_.Ver -replace '\D', '') } -Descending)
+    $ctl = "Microsoft baseline: $($bp.L)"
+    if (-not $bp.Use) { continue }
+    if (-not $c) { Check $ctl 'Unknown' 'Not downloaded' "Download the $($bp.L) baseline zip from Microsoft's Security Compliance Toolkit (microsoft.com/en-us/download/details.aspx?id=55319) and extract it into a baselines folder next to the scanner." 'many'; continue }
+    $pick = @($c | Where-Object { $bp.Want -and $_.Ver -eq $bp.Want })[0]; if (-not $pick) { $pick = $c[0] }
+    $r = $null; try { $r = Compare-Baseline $pick.Dir.FullName } catch { Write-Warning "$ctl comparison failed: $($_.Exception.Message)" }
+    if (-not $r -or -not $r.Rows.Count) { Check $ctl 'Unknown' "No policy sets found in $($pick.Dir.Name)" 'Extract the whole zip.' 'many'; continue }
+    foreach ($row in $r.Rows) { $row | Add-Member -NotePropertyName Product -NotePropertyValue "$($bp.L) $($pick.Ver)"; $BaselineRows.Add($row) }
+    $nb = @{}; foreach ($row in $r.Rows) { $nb[$row.Result]++ }
+    $txt = "$($bp.L) $($pick.Ver): $([int]$nb['Match']) of $($r.Rows.Count) settings match, $([int]$nb['Differs']) set differently, $([int]$nb['Not set']) not set (default applies)."
+    if ($bp.Want -and $pick.Ver -ne $bp.Want) { $txt += " This PC is $($bp.Want)." }
+    if (-not $isAdmin -and $bp.L -eq 'Windows 11') { $txt += ' Account policies, user rights and audit need an elevated scan.' }
+    if ($r.Skipped) { $txt += " Skipped: $($r.Skipped -join '; ')." }
+    $s = 'Pass'; if ($nb['Differs'] -or $nb['Not set']) { $s = 'Warn' }
+    Check $ctl $s $txt 'Open the baseline table below the checks (all rows are in -baseline.csv). Written for managed business PCs: change only what suits how this PC is used, after a backup.' 'many'
+}
+
 # =====================================================================  REPORT
 Step 'Writing report'
 
@@ -2717,14 +3134,76 @@ $sevOrder = @{ High = 0; Medium = 1; Low = 2; Info = 3 }
 $nHigh = @($Findings | Where-Object Severity -eq 'High').Count
 $nMed  = @($Findings | Where-Object Severity -eq 'Medium').Count
 $nLow  = @($Findings | Where-Object Severity -eq 'Low').Count
-$nFail = @($Hardening | Where-Object Status -eq 'Fail').Count
-$nWarn = @($Hardening | Where-Object Status -eq 'Warn').Count
-$verdict = 'No strong compromise signals. Do the hardening items and the next steps for peace of mind.'
-if ($nHigh -gt 0) { $verdict = "$nHigh HIGH finding(s). Treat this PC as possibly compromised until each one is explained." }
-elseif ($nMed -gt 0) { $verdict = "$nMed item(s) to review. Many will be legitimate software - check each." }
+$exRows = @($Excluded.Values | Sort-Object Times -Descending)
+$nExcluded = [int](($exRows | Measure-Object Times -Sum).Sum)
 $stealerSignal = @($Findings | Where-Object { $_.Severity -eq 'High' -and $_.Tactic -in $T_CA, $T_C2, $T_XF, $T_IA }).Count -gt 0
 
-$hSorted = @($Hardening | Sort-Object { @{ Fail = 0; Warn = 1; Unknown = 2; Pass = 3 }[$_.Status] })
+# ---- priorities. Must do: basic protection, do first. Should do: strong extra protection. Optional: depth or visibility.
+# Each check: 'Priority|task as the to-do list words it'. A check not listed here is Should do under its own name.
+$PrioMap = @{
+    'Antivirus real-time protection' = 'Must|Turn on antivirus real-time protection'
+    'Defender real-time protection' = 'Must|Turn on Defender real-time protection'
+    'Defender signatures current' = 'Must|Update Defender''s virus definitions'
+    'Windows updates recent' = 'Must|Install Windows updates'
+    'Windows updates: nothing waiting' = 'Must|Install the Windows updates that are waiting'
+    'Store app updates' = 'Must|Turn on Microsoft Store app updates'
+    'Drive encryption' = 'Must|Encrypt the system drive (BitLocker or Device encryption)'
+    'Daily account is Standard (not admin)' = 'Must|Use a standard account day to day, and a separate admin account'
+    'Accounts: passkeys / app-based 2FA everywhere' = 'Must|Use passkeys or app-based 2FA on your important accounts'
+    'SmartScreen' = 'Must|Turn on SmartScreen'
+    'SMBv1 disabled' = 'Must|Remove SMBv1'
+    'Remote Desktop off (or NLA + VPN only)' = 'Must|Turn off Remote Desktop (or require NLA and a VPN)'
+    'Guest account disabled' = 'Must|Disable the Guest account'
+    'AlwaysInstallElevated off' = 'Must|Turn off AlwaysInstallElevated'
+    'WDigest plaintext passwords off' = 'Must|Stop WDigest keeping passwords in memory'
+    'Exploit protection (system)' = 'Must|Set exploit protection back to the Windows defaults'
+    'UAC set to Always notify' = 'Should|Set UAC to Always notify'
+    'Secure Boot' = 'Should|Turn on Secure Boot'
+    'TPM 2.0 on' = 'Should|Turn on the TPM'
+    'Memory integrity (HVCI)' = 'Should|Turn on Memory integrity'
+    'LSA protection' = 'Should|Turn on LSA protection'
+    'Credential Guard' = 'Should|Turn on Credential Guard'
+    'Vulnerable driver blocklist' = 'Should|Turn on the vulnerable driver blocklist'
+    'Defender Tamper Protection' = 'Should|Turn on Tamper Protection'
+    'Cloud-delivered protection' = 'Should|Turn on cloud-delivered protection'
+    'Block potentially unwanted apps' = 'Should|Block potentially unwanted apps'
+    'Network protection' = 'Should|Turn on Network protection'
+    'Attack Surface Reduction rules' = 'Should|Turn on Attack Surface Reduction rules'
+    'Updates for other Microsoft products' = 'Should|Get updates for other Microsoft products'
+    'Shadow copies / restore points exist' = 'Should|Turn on restore points'
+    'SMB signing required' = 'Should|Require SMB signing'
+    'SMB configuration' = 'Should|Fix the SMB settings'
+    'LLMNR disabled' = 'Should|Turn off LLMNR'
+    'Remote UAC restrictions for local accounts' = 'Should|Keep remote UAC restrictions on'
+    'AutoRun/AutoPlay off' = 'Should|Turn off AutoRun'
+    'Windows Script Host disabled' = 'Should|Turn off Windows Script Host'
+    'PowerShell 2.0 removed' = 'Should|Remove PowerShell 2.0'
+    'File extensions visible' = 'Should|Show file extensions'
+    'Windows Hello sign-in' = 'Should|Set up Windows Hello'
+    'Networks set to Public' = 'Should|Set networks you do not control to Public'
+    'Recall off' = 'Should|Turn off Recall'
+    'Controlled folder access' = 'Optional|Turn on Controlled folder access'
+    'Smart App Control' = 'Optional|Turn on Smart App Control'
+    'Kernel-mode stack protection' = 'Optional|Turn on Kernel-mode stack protection'
+    'Developer Mode off' = 'Optional|Turn off Developer Mode'
+    'Saved open Wi-Fi networks' = 'Optional|Forget open Wi-Fi networks'
+    'Recent full scan' = 'Optional|Run a full antivirus scan'
+    'PowerShell script-block logging' = 'Optional|Turn on PowerShell script-block logging'
+    'Process-creation auditing' = 'Optional|Turn on process-creation auditing'
+    'Sysmon installed' = 'Optional|Install Sysmon'
+}
+$PrioOrder = @{ Must = 0; Should = 1; Optional = 2 }
+$PrioWeight = @{ Must = 3; Should = 2; Optional = 1 }
+foreach ($h in $Hardening) {
+    $v = $PrioMap[$h.Control]
+    if (-not $v -and $h.Control -like 'Firewall (*') { $v = "Must|Turn on the firewall $($h.Control -replace '^Firewall ', '')" }
+    if (-not $v -and $h.Control -like 'Microsoft baseline:*') { $v = "Optional|Review Microsoft's security baseline for $($h.Control -replace '^Microsoft baseline: ', '')" }
+    if (-not $v) { $v = "Should|$($h.Control)" }
+    $pv = $v -split '\|', 2
+    $h | Add-Member -NotePropertyName Priority -NotePropertyValue $pv[0] -Force
+    $h | Add-Member -NotePropertyName Task -NotePropertyValue $pv[1] -Force
+}
+$hSorted = @($Hardening | Sort-Object { $PrioOrder[$_.Priority] }, { @{ Fail = 0; Warn = 1; Unknown = 2; Pass = 3 }[$_.Status] })
 $AppSorted = @($AppChecks | Sort-Object { @{ Fail = 0; Warn = 1; Unknown = 2; Pass = 3 }[$_.Status] }, App)
 $commonGuide = @('Uninstall apps you have not used in the last few months - every installed app is attack surface.',
                  'Install software only from the vendor site, the Microsoft Store or winget; never from ads, download-aggregator sites or links in messages.',
@@ -2822,43 +3301,136 @@ $htmlPath = Join-Path $OutDir "AttackSurface-$env:COMPUTERNAME-$stamp.html"
 $csvPath  = Join-Path $OutDir "AttackSurface-$env:COMPUTERNAME-$stamp-findings.csv"
 $elapsed  = [int]((Get-Date) - $started).TotalSeconds
 
-# ---- scores
-$kevCount  = @($CveRows | Where-Object { $_.Exploited -eq 'YES' }).Count
-$riskScore = [Math]::Min(100, $nHigh * 18 + $nMed * 5 + $nLow + 12 * $kevCount)
-$riskBand = 'clean'; $riskTone = 'green'
-if ($riskScore -ge 70) { $riskBand = 'critical'; $riskTone = 'red' } elseif ($riskScore -ge 40) { $riskBand = 'elevated'; $riskTone = 'red' } elseif ($riskScore -ge 10) { $riskBand = 'review'; $riskTone = 'amber' }
-$hPass = @($Hardening | Where-Object Status -eq 'Pass').Count
-$hScored = @($Hardening | Where-Object { $_.Status -in 'Pass', 'Fail', 'Warn' }).Count
-$hardScore = 0; if ($hScored) { $hardScore = 100 * ($hPass + 0.5 * $nWarn) / $hScored }
-$hardTone = 'red'; if ($hardScore -ge 80) { $hardTone = 'green' } elseif ($hardScore -ge 60) { $hardTone = 'amber' }
-$aScored = @($AppChecks | Where-Object { $_.Status -in 'Pass', 'Fail', 'Warn' })
-$appScore = 100
-if ($aScored.Count) { $appScore = 100 * (@($aScored | Where-Object Status -eq 'Pass').Count + 0.5 * @($aScored | Where-Object Status -eq 'Warn').Count) / $aScored.Count }
-$appScore = [Math]::Max(0, $appScore - 8 * @($CveSummary | Where-Object Verdict -eq 'High').Count)
-$appTone = 'red'; if ($appScore -ge 80) { $appTone = 'green' } elseif ($appScore -ge 60) { $appTone = 'amber' }
-$vClass = 'v-green'; $vIcon = '&#10003;'
-if ($nHigh -gt 0) { $vClass = 'v-red'; $vIcon = '!' } elseif ($nMed -gt 0) { $vClass = 'v-amber'; $vIcon = '?' }
+# ---- hardening score: Windows checks weighted by priority (Must 3, Should 2, Optional 1); Warn counts half.
+# The Microsoft baseline comparison is listed but not scored: it is written for managed business PCs.
+$kevCount = @($CveRows | Where-Object { $_.Exploited -eq 'YES' }).Count
 $cveApps = @($CveSummary | Where-Object { $_.KnownFlaws -gt 0 })
+$hScoredRows = @($Hardening | Where-Object { $_.Status -in 'Pass', 'Fail', 'Warn' -and $_.Control -notlike 'Microsoft baseline:*' })
+$hPass = @($hScoredRows | Where-Object Status -eq 'Pass').Count
+$hScored = $hScoredRows.Count
+$wAll = 0.0; $wGot = 0.0
+foreach ($h in $hScoredRows) { $w = $PrioWeight[$h.Priority]; $wAll += $w; $wGot += $w * @{ Pass = 1; Warn = 0.5; Fail = 0 }[$h.Status] }
+$hardScore = 0; if ($wAll) { $hardScore = [int][Math]::Round(100 * $wGot / $wAll) }
+$band = 'Needs work'; if ($hardScore -ge 90) { $band = 'Well hardened' } elseif ($hardScore -ge 75) { $band = 'Good base' } elseif ($hardScore -ge 50) { $band = 'Halfway there' }
+
+# ---- to-do list: every check not passing, app fixes, unused apps, then the flagged items
+$Todo = [System.Collections.Generic.List[object]]::new()
+function Format-Count([int]$N, [string]$One, [string]$Many = "$($One)s") { if ($N -eq 1) { "1 $One" } else { "$N $Many" } }
+function Add-Todo([string]$P, [string]$Area, [string]$Task, [string]$Now, [string[]]$How, [string]$Href) {
+    $id = "todo-$($Todo.Count + 1)"
+    $Todo.Add([pscustomobject]@{ Id = $id; Priority = $P; Area = $Area; Task = $Task; Now = $Now; How = @($How | Where-Object { $_ }); Href = $Href })
+    return $id
+}
+foreach ($h in $hSorted) {
+    if ($h.Status -eq 'Pass') { continue }
+    # Unknown: only what the owner can check (2FA); "needs admin" is covered by the partial-scan note
+    if ($h.Status -eq 'Unknown' -and $h.Current -match '(?i)admin|elevat') { continue }
+    $area = 'Windows'; if ($h.Control -like 'Accounts*') { $area = 'Accounts' } elseif ($h.Control -like 'Microsoft baseline:*') { $area = 'Baseline' }
+    $now = $h.Current; if ($h.Status -eq 'Unknown') { $now = "Not checked: $($h.Current)" }
+    $id = Add-Todo $h.Priority $area $h.Task $now @($h.Fix) '#checks'
+    $h | Add-Member -NotePropertyName TodoId -NotePropertyValue $id -Force
+}
+foreach ($c in $cveApps) {
+    $pr = @{ High = 'Must'; Medium = 'Should' }[[string]$c.Verdict]; if (-not $pr) { $pr = 'Optional' }
+    $ex = ''; if ($c.Exploited -gt 0) { $ex = ", $($c.Exploited) exploited in the wild" }
+    [void](Add-Todo $pr 'App' "Update $($c.App)" "Version $($c.Version): $(Format-Count $c.KnownFlaws 'published flaw')$ex" @($c.Fix) '#vulns')
+}
+foreach ($k in @($KevHintRows | Where-Object { $_.Status -in 'AFFECTED', 'verify' })) {
+    if ($k.Status -eq 'AFFECTED') { [void](Add-Todo 'Must' 'App' "Update $($k.App)" "Version $($k.Version): $($k.CVE) is exploited in the wild" @($k.RequiredAction) '#vulns') }
+    else { [void](Add-Todo 'Should' 'App' "Check $($k.App) against $($k.CVE)" "Version $($k.Version); exploited in the wild, version range not published" @($k.RequiredAction) '#vulns') }
+}
+if ($WingetRows.Count) {
+    [void](Add-Todo 'Should' 'App' "Install $(Format-Count $WingetRows.Count 'app update')" (($WingetRows | ForEach-Object { "$($_.Name) $($_.Installed) to $($_.Available)" }) -join '; ') @('Review the list, then update one app with: winget upgrade --id <Id>  (all of them: winget upgrade --all).') '#apps')
+}
+foreach ($g in @($AppChecks | Where-Object { $_.Status -in 'Fail', 'Warn' -and $_.Setting -ne 'Not used recently' } | Group-Object App)) {
+    $pr = 'Optional'; if (@($g.Group | Where-Object Status -eq 'Fail').Count) { $pr = 'Should' }
+    $names = @($g.Group | ForEach-Object { $_.Setting -replace '\s*\([^)]*\)$', '' } | Select-Object -Unique)
+    [void](Add-Todo $pr 'App' "$($g.Name): change $(Format-Count $names.Count 'setting')" ($names -join '; ') @($g.Group | ForEach-Object Fix | Select-Object -Unique) '#apps')
+}
+if ($UnusedApps.Count) {
+    [void](Add-Todo 'Optional' 'Apps' "Uninstall the apps you no longer need ($($UnusedApps.Count) unused for $UnusedDays+ days)" (($UnusedApps | Select-Object -First 8 | ForEach-Object App) -join '; ') @('Settings > Apps > Installed apps. The full list, biggest first, is below the to-do list.') '#unused')
+}
+if ($nHigh -or $nMed) {
+    $pr = 'Should'; if ($nHigh) { $pr = 'Must' }
+    [void](Add-Todo $pr 'Review' "Look over the $(Format-Count ($nHigh + $nMed) 'item') the scan flagged" "High $nHigh, Medium $nMed" @('Each row says what was seen and how to check it. Software you recognise is often the cause; anything you do not recognise matters most.') '#review')
+}
+$nTodo = @{}; foreach ($k in $PrioOrder.Keys) { $nTodo[$k] = @($Todo | Where-Object Priority -eq $k).Count }
+
+$headline = "$band. Nothing important left to do."
+if ($nTodo.Must) { $headline = "$band. $($nTodo.Must) must-do$(if ($nTodo.Must -ne 1) { 's' }) left." } elseif ($nTodo.Should) { $headline = "$band. No must-dos left." }
 
 # ---- hero
-$kpi = (New-Kpi $nHigh 'High findings' $(if ($nHigh) { 'red' } else { 'green' }) '#findings') +
-       (New-Kpi $nMed 'Medium findings' $(if ($nMed) { 'amber' } else { 'green' }) '#findings') +
-       (New-Kpi $nLow 'Low findings' 'blue' '#findings') +
-       (New-Kpi $nFail 'Hardening fails' $(if ($nFail) { 'red' } else { 'green' }) '#hardening') +
-       (New-Kpi $cveApps.Count 'Vulnerable apps' $(if ($cveApps.Count) { 'amber' } else { 'green' }) '#vulns') +
-       (New-Kpi $kevCount 'Exploited CVEs' $(if ($kevCount) { 'red' } else { 'green' }) '#vulns') +
-       (New-Kpi $WingetRows.Count 'Updates pending' $(if ($WingetRows.Count) { 'amber' } else { 'green' }) '#apps')
-$alertHtml = ''
-if ($stealerSignal) { $alertHtml = '<div class="alert"><b>Credential-theft or remote-control signals present.</b> From a different, clean device: change your email password first, then the rest; use "sign out of all sessions" (Google, Microsoft, GitHub, cloud consoles, banking); revoke API keys, PATs and CLI tokens; then clean or reinstall this PC.</div>' }
+$prioInfo = [ordered]@{
+    Must     = @{ Label = 'Must do';   What = 'Basic protection. Do these first.' }
+    Should   = @{ Label = 'Should do'; What = 'Strong extra protection. Some need a restart or a little setup.' }
+    Optional = @{ Label = 'Optional';  What = 'Extra depth or visibility, if it suits how you use this PC.' }
+}
+$strip = New-Object System.Text.StringBuilder
+$si = 0
+foreach ($pk in $prioInfo.Keys) {
+    $rows = @($hScoredRows | Where-Object Priority -eq $pk | Sort-Object { @{ Pass = 0; Warn = 1; Fail = 2 }[$_.Status] })
+    if (-not $rows) { continue }
+    $w = $PrioWeight[$pk]
+    [void]$strip.Append("<div class=""sg"" style=""flex:$($w * $rows.Count) 1 0""><div class=""sg-l"">$($prioInfo[$pk].Label)</div><div class=""segs"">")
+    foreach ($r in $rows) {
+        $si++
+        $href = '#checks'; if ($r.TodoId) { $href = "#$($r.TodoId)" }
+        $state = @{ Pass = 'done'; Warn = 'partly done'; Fail = 'to do' }[$r.Status]
+        [void]$strip.Append("<a class=""seg s-$($r.Status.ToLower())"" style=""flex-grow:$w;--i:$si"" href=""$href"" tabindex=""-1"" title=""$(Enc "$($r.Control): $state")""></a>")
+    }
+    [void]$strip.Append('</div></div>')
+}
+$nPart = @($hScoredRows | Where-Object Status -eq 'Warn').Count
+$nOpen = @($hScoredRows | Where-Object Status -eq 'Fail').Count
+$reviewLine = 'The scan flagged nothing else to look over.'
+if ($Findings.Count) { $reviewLine = "The scan also flagged $(Format-Count $Findings.Count 'item') to look over (High $nHigh, Medium $nMed, Low $nLow) in <a href=""#review"">Things to review</a>." }
+if ($nExcluded) { $reviewLine += " $(Format-Count $nExcluded 'known false alarm was' 'known false alarms were') left out." }
+$adminNote = ''
+if (-not $isAdmin) { $adminNote = '<div class="note"><b>Partial scan.</b> Run it as administrator to check everything: some checks, unused apps and the event logs need it.</div>' }
 $hero = @"
-<section class="card" id="summary"><div class="hero"><div>
-<h1>Attack-surface &amp; compromise assessment</h1>
-<div class="meta"><span class="chip"><b>$(Enc $env:COMPUTERNAME)</b></span><span class="chip">user <b>$(Enc $env:USERNAME)</b></span><span class="chip">$(Enc $started.ToString('ddd d MMM yyyy, HH:mm'))</span><span class="chip">administrator <b>$(if ($isAdmin) { 'yes' } else { 'no - partial scan' })</b></span><span class="chip">lookback <b>$RecentDays days</b></span><span class="chip">runtime <b>$elapsed s</b></span><span class="chip">read-only</span><span class="chip">MITRE ATT&amp;CK mapped</span></div>
-<div class="verdict $vClass"><span class="vi">$vIcon</span><span>$(Enc $verdict)</span></div>$alertHtml
-<div class="kpis">$kpi</div></div>
-<div class="gauges">$(New-Gauge $riskScore 'Compromise risk' $riskBand $riskTone)$(New-Gauge $hardScore 'Hardening' 'score' $hardTone)$(New-Gauge $appScore 'App hygiene' 'score' $appTone)</div>
-</div></section>
+<section class="card hero" id="summary">
+<div class="eyebrow">$(Enc $env:COMPUTERNAME)<i></i>$(Enc $started.ToString('ddd d MMM yyyy, HH:mm'))</div>
+<div class="hgrid"><div class="score"><span class="sn">$hardScore</span><span class="sd">/100</span></div>
+<div class="hl"><h1>$(Enc $headline)</h1><p>Hardening score: how many of Windows' protections are on, weighted by priority (Must do counts 3, Should do 2, Optional 1; partly done counts half). $hPass of $hScored checks done.</p></div></div>
+<div class="strip" aria-hidden="true">$($strip.ToString())</div>
+<p class="sr">$hPass checks done, $nPart partly done, $nOpen to do.</p>
+<div class="key" aria-hidden="true"><span><i class="s-pass"></i>done</span><span><i class="s-warn"></i>partly done</span><span><i class="s-fail"></i>to do</span><span>One block per check. Wider blocks matter more.</span></div>
+<div class="counts"><a class="count c-must" href="#todo-must"><b>$($nTodo.Must)</b><span>Must do</span></a><a class="count c-should" href="#todo-should"><b>$($nTodo.Should)</b><span>Should do</span></a><a class="count c-optional" href="#todo-optional"><b>$($nTodo.Optional)</b><span>Optional</span></a><a class="count" href="#unused"><b>$($UnusedApps.Count)</b><span>apps unused for $UnusedDays+ days</span></a></div>
+$adminNote<p class="aside">$reviewLine</p>
+<div class="meta"><span class="chip">user <b>$(Enc $env:USERNAME)</b></span><span class="chip">administrator <b>$(if ($isAdmin) { 'yes' } else { 'no' })</b></span><span class="chip">lookback <b>$RecentDays days</b></span><span class="chip">runtime <b>$elapsed s</b></span><span class="chip">read-only: nothing was changed</span></div>
+</section>
 "@
+
+# ---- to-do section
+$tsb = New-Object System.Text.StringBuilder
+foreach ($pk in $prioInfo.Keys) {
+    $items = @($Todo | Where-Object Priority -eq $pk)
+    $cls = $pk.ToLower()
+    [void]$tsb.Append("<div class=""tgroup"" id=""todo-$cls""><div class=""tg-head""><span class=""tag $cls"">$($prioInfo[$pk].Label)</span><span class=""tg-n"">$($items.Count)</span><span class=""tg-what"">$(Enc $prioInfo[$pk].What)</span></div>")
+    if (-not $items) { [void]$tsb.Append('<p class="tg-empty">Nothing left here.</p></div>'); continue }
+    [void]$tsb.Append('<ul class="todo">')
+    foreach ($it in $items) {
+        $how = @($it.How)
+        $howHtml = Enc $how[0]; if ($how.Count -gt 1) { $howHtml = '<ul>' + (($how | ForEach-Object { "<li>$(Enc $_)</li>" }) -join '') + '</ul>' }
+        $more = ''; if ($it.Href) { $more = "<a href=""$($it.Href)"">Details</a>" }
+        [void]$tsb.Append("<li id=""$($it.Id)""><input type=""checkbox"" id=""cb-$($it.Id)"" data-k=""$(Enc "$stamp|$($it.Task)")""><label for=""cb-$($it.Id)"" class=""tt"">$(Enc $it.Task)</label><span class=""area"">$(Enc $it.Area)</span>")
+        if ($it.Now) { [void]$tsb.Append("<div class=""now""><b>Now</b>$(Enc $it.Now)</div>") }
+        if ($how.Count) { [void]$tsb.Append("<div class=""how""><b>How</b>$howHtml$more</div>") } elseif ($more) { [void]$tsb.Append("<div class=""how"">$more</div>") }
+        [void]$tsb.Append('</li>')
+    }
+    [void]$tsb.Append('</ul></div>')
+}
+$todoHtml = $tsb.ToString()
+
+# ---- apps you could uninstall
+$wgNames = @($WingetRows | ForEach-Object Name); $cveNames = @($cveApps | ForEach-Object App)
+$unusedRows = @($UnusedApps | Sort-Object { [int]$_.SizeMB } -Descending | ForEach-Object {
+    $also = @(); if ($wgNames -contains $_.App) { $also += 'update waiting' }; if ($cveNames -contains $_.App) { $also += 'published flaws' }
+    $size = ''; if ($_.SizeMB -ge 1024) { $size = '{0:0.0} GB' -f ($_.SizeMB / 1024) } elseif ($_.SizeMB) { $size = "$($_.SizeMB) MB" }
+    [pscustomobject]@{ App = $_.App; LastUsed = ($_.LastUsed -replace '^Last run ', '' -replace '^No run recorded since ', 'none since '); Size = $size; Also = ($also -join ', '); Version = $_.Version; Publisher = $_.Publisher }
+})
+$unusedEmpty = 'No unused apps found.'; if ($pfFiles.Count -eq 0) { $unusedEmpty = 'Not checked: run the scan as administrator to see which apps have not been used.' }
+$unusedHtml = ConvertTo-HtmlTable $unusedRows @('App', 'LastUsed', 'Size', 'Also', 'Version', 'Publisher') -Empty $unusedEmpty
 
 # ---- attack chain heat map
 $tiles = New-Object System.Text.StringBuilder
@@ -2870,7 +3442,7 @@ foreach ($c in $Coverage) {
     if ($bits.Count) { $txt = $bits -join ' &middot; ' }
     [void]$tiles.Append("<a class=""tile $cls"" href=""#tac-$($c.ID)""><div class=""tid"">$($c.ID)</div><div class=""tn"">$(Enc $c.Tactic)</div><div class=""tc"">$txt</div></a>")
 }
-$chainBody = "<div class=""heat"">$($tiles.ToString())</div><div class=""legend""><span><i style=""background:var(--red)""></i>high findings</span><span><i style=""background:var(--amber)""></i>medium findings</span><span><i style=""background:var(--green)""></i>clear</span></div>" +
+$chainBody = "<div class=""heat"">$($tiles.ToString())</div><div class=""legend""><span><i style=""background:var(--brickbg);box-shadow:inset 0 0 0 1px var(--brick)""></i>high items</span><span><i style=""background:var(--goldbg);box-shadow:inset 0 0 0 1px var(--gold)""></i>medium items</span><span><i style=""background:var(--soft);box-shadow:inset 0 0 0 1px var(--line)""></i>none, or low only</span></div>" +
              "<details><summary>What each stage checks, what no script can see, and what covers the gap</summary>$(ConvertTo-HtmlTable $Coverage @('ID','Tactic','High','Medium','Checks','Blind','Complement'))</details>"
 
 # ---- findings by tactic
@@ -2888,12 +3460,28 @@ foreach ($tac in $TacticOrder) {
     [void]$fb.Append((ConvertTo-HtmlTable $rows @('Severity', 'Technique', 'Item', 'Detail', 'Action') -Empty 'No findings for this stage.'))
     [void]$fb.Append('</details>')
 }
+if ($exRows.Count) {
+    [void]$fb.Append("<details id=""excluded""><summary>Excluded as known false alarms<span class=""sp""><span class=""pill"">$nExcluded</span></span></summary>")
+    [void]$fb.Append('<p class="muted">Each matched an exact fingerprint: known-false-alarms.csv, known-false-alarms.local.csv, or the text of one of this repo&rsquo;s own scripts. If any part of an item changes it no longer matches and is reported above again. &ldquo;Would be&rdquo; is the severity it would otherwise have had.</p>')
+    [void]$fb.Append((ConvertTo-HtmlTable $exRows @('Times', 'WouldBe', 'Technique', 'Item', 'Reason', 'Fingerprint')))
+    [void]$fb.Append('</details>')
+}
 
 # ---- inventory
 $ib = New-Object System.Text.StringBuilder
 foreach ($k in $Inventory.Keys) {
     $rows = @($Inventory[$k])
     [void]$ib.Append("<details><summary>$(Enc $k)<span class=""sp""><span class=""pill"">$($rows.Count)</span></span></summary>$(ConvertTo-HtmlTable $rows)</details>")
+}
+
+# ---- Windows updates waiting, Microsoft baseline differences (under the hardening table)
+$wuHtml = "<details><summary>Windows updates waiting (as of Windows' last check)<span class=""sp""><span class=""pill"">$($WuRows.Count)</span></span></summary>$(ConvertTo-HtmlTable $WuRows @('Title','Category','Severity','Released') -Empty 'Nothing waiting.')</details>"
+$blDiff = @($BaselineRows | Where-Object Result -ne 'Match' | Sort-Object @{ e = { $_.Result -ne 'Differs' } }, Product, Set, Area, Setting)
+$blHtml = ''
+if ($BaselineRows.Count) {
+    $blHtml = "<details><summary>Settings that differ from Microsoft's security baseline<span class=""sp""><span class=""pill p-Warn"">$($blDiff.Count)</span></span></summary>" +
+              '<p class="muted">Differs = set to another value. Not set = no policy, so Windows'' own default applies (often, but not always, the same as the baseline). The baseline is written for managed business PCs: some settings block things a home PC may need. All rows, including matches, are in the -baseline.csv file.</p>' +
+              "$(ConvertTo-HtmlTable $blDiff @('Result','Product','Set','Area','Setting','Baseline','Now'))</details>"
 }
 
 # ---- apps, vulnerabilities, guide
@@ -2914,19 +3502,24 @@ $nextBody = @'
 </ol>
 '@
 
+$reviewAlert = ''
+if ($stealerSignal) { $reviewAlert = '<div class="alert"><b>If a High item in credential access, command and control, exfiltration or initial access is not something you recognise:</b> from a different, clean device, change your email password first, then the rest; use "sign out of all sessions" (Google, Microsoft, GitHub, cloud consoles, banking); revoke API keys, PATs and CLI tokens; then clean or reinstall this PC.</div>' }
+$reviewBody = $reviewAlert + '<h3>By attack stage</h3>' + $chainBody + '<h3>Every item, by stage</h3>' + $fb.ToString()
+$hRows = @($hSorted | Select-Object Status, Priority, @{ n = 'Check'; e = { $_.Control } }, @{ n = 'Now'; e = { $_.Current } }, Fix, Counters)
+
 $body = $hero +
-    (New-Section 'chain' '&#10070;' 'Attack chain overview' 'Each tile is one stage of an attack (MITRE ATT&amp;CK tactic). Click a tile to jump to its findings.' $chainBody) +
-    (New-Section 'findings' '&#9888;' 'Findings by tactic' 'Severity is a heuristic &mdash; unsigned does not mean malicious. Search a SHA256 on virustotal.com before deleting anything. Secret-looking strings are redacted.' $fb.ToString() "$($Findings.Count) total") +
-    (New-Section 'hardening' '&#9881;' 'Hardening audit' 'Windows security controls, each mapped to the attack techniques it blocks.' (ConvertTo-HtmlTable $hSorted @('Status','Control','Current','Fix','Counters')) "$hPass of $hScored passing") +
-    (New-Section 'apps' '&#9638;' 'Installed apps: settings and versions' "$($AppFound.Count) known app(s) checked &middot; $appFails failure(s) &middot; $appWarns warning(s). A tick-box version of the guide is saved next to this report as App-Hardening-Guide .md." $appsBody) +
-    (New-Section 'vulns' '&#10038;' 'Published vulnerabilities in your apps' "NIST NVD records matched to your exact versions, CISA Known Exploited Vulnerabilities (attackers use these now) and FIRST EPSS (chance of exploitation in the next 30 days). Fix <b>Exploited = YES</b> and High first. $(Enc $cveNote)" $vulnBody "$(@($CveRows).Count) CVEs") +
-    (New-Section 'guide' '&#10004;' 'Hardening guide for your apps' 'Only apps found on this PC. Items marked Fail/Warn were found on this machine.' $guideHtml) +
-    (New-Section 'next' '&#10148;' 'Next steps' '' $nextBody) +
-    (New-Section 'inventory' '&#9776;' 'Raw inventory' 'Everything collected, grouped by tactic. Cookie, password and secret files are only located &mdash; their contents are never in this report.' $ib.ToString()) +
+    (New-Section 'todo' 'To-do' 'Everything worth changing, most important first. Tick items off as you go: ticks are kept in this browser only. Re-run the scan to confirm a fix.' $todoHtml (Format-Count $Todo.Count 'item')) +
+    (New-Section 'unused' 'Apps you could uninstall' "No run recorded in the last $UnusedDays days (from Windows' Prefetch and activity records), biggest first. Every app you remove is one less to keep updated. Check before removing: some apps run only now and then, such as printer tools, games or yearly tax software. Uninstall from Settings &gt; Apps &gt; Installed apps." $unusedHtml "$($UnusedApps.Count)") +
+    (New-Section 'checks' 'Windows checks' 'Every Windows protection the scan checked, most important first. Counters = the MITRE ATT&amp;CK techniques each one blocks.' ((ConvertTo-HtmlTable $hRows @('Status', 'Priority', 'Check', 'Now', 'Fix', 'Counters')) + $wuHtml + $blHtml) "$hPass of $hScored done") +
+    (New-Section 'apps' 'App settings and updates' "$($AppFound.Count) known app(s) checked &middot; $appFails failure(s) &middot; $appWarns warning(s). A tick-box version of the app guide is saved next to this report (App-Hardening-Guide .md)." $appsBody) +
+    (New-Section 'vulns' 'App versions with published flaws' "NIST NVD records matched to your exact versions, CISA Known Exploited Vulnerabilities (attackers use these now) and FIRST EPSS (chance of exploitation in the next 30 days). Update <b>Exploited = YES</b> and High first. $(Enc $cveNote)" $vulnBody "$(@($CveRows).Count) CVEs") +
+    (New-Section 'review' 'Things to review' 'Activity and settings the scan flagged because attackers use the same tricks. Normal software often does the same, so check each item before acting, High first. Unsigned does not mean malicious: look up a SHA256 on virustotal.com before deleting anything. Secret-looking strings are hidden.' $reviewBody "$(Format-Count $Findings.Count 'item')$(if ($nExcluded) { ", $nExcluded excluded" })") +
+    (New-Section 'guide' 'Hardening guide for your apps' 'Only apps found on this PC. Fail/Warn items were found on this machine.' $guideHtml) +
+    (New-Section 'next' 'Going further' 'Checks no script can do from inside Windows, and what to do if something turns out to be real.' $nextBody) +
+    (New-Section 'inventory' 'Raw data' 'Everything collected, grouped by attack stage. Cookie, password and secret files are only located &mdash; their contents are never in this report.' $ib.ToString()) +
     "<div class=""footer"">Generated by pc_attack_surface_scan.ps1 on $(Enc $env:COMPUTERNAME) &middot; $(Enc $started.ToString('yyyy-MM-dd HH:mm')) &middot; read-only scan, nothing was changed</div>"
 
-$html = New-Page "Attack-surface scan - $env:COMPUTERNAME" 'PC security report' @('summary|Summary', 'chain|Attack chain', 'findings|Findings', 'hardening|Hardening', 'apps|Apps', 'vulns|Vulnerabilities', 'guide|Guide', 'next|Next steps', 'inventory|Inventory') $body
-
+$html = New-Page "Hardening report - $env:COMPUTERNAME" 'HARDENING REPORT' @('todo|To-do', 'unused|Unused apps', 'checks|Windows checks', 'apps|App settings', 'vulns|App flaws', 'review|Things to review', 'guide|App guide', 'next|Going further', 'inventory|Raw data') $body
 [IO.File]::WriteAllText($htmlPath, $html, [Text.Encoding]::UTF8)
 $mdPath     = Join-Path $OutDir "App-Hardening-Guide-$env:COMPUTERNAME-$stamp.md"
 $appCsvPath = Join-Path $OutDir "AttackSurface-$env:COMPUTERNAME-$stamp-apps.csv"
@@ -2935,22 +3528,32 @@ $AppSorted | Export-Csv -LiteralPath $appCsvPath -NoTypeInformation -Encoding UT
 $cveCsvPath = Join-Path $OutDir "AttackSurface-$env:COMPUTERNAME-$stamp-cves.csv"
 @($CveRows) | Export-Csv -LiteralPath $cveCsvPath -NoTypeInformation -Encoding UTF8
 @($Findings | Sort-Object { [array]::IndexOf($TacticOrder, $_.Tactic) }, { $sevOrder[$_.Severity] }) | Export-Csv -LiteralPath $csvPath -NoTypeInformation -Encoding UTF8
+$exCsvPath = Join-Path $OutDir "AttackSurface-$env:COMPUTERNAME-$stamp-excluded.csv"
+if ($exRows.Count) { $exRows | Export-Csv -LiteralPath $exCsvPath -NoTypeInformation -Encoding UTF8 }
+$blCsvPath = Join-Path $OutDir "AttackSurface-$env:COMPUTERNAME-$stamp-baseline.csv"
+if ($BaselineRows.Count) { $BaselineRows | Export-Csv -LiteralPath $blCsvPath -NoTypeInformation -Encoding UTF8 }
+$hCsvPath = Join-Path $OutDir "AttackSurface-$env:COMPUTERNAME-$stamp-hardening.csv"
+$hSorted | Select-Object Priority, Status, Control, Current, Fix, Counters | Export-Csv -LiteralPath $hCsvPath -NoTypeInformation -Encoding UTF8
+$todoCsvPath = Join-Path $OutDir "AttackSurface-$env:COMPUTERNAME-$stamp-todo.csv"
+$Todo | Select-Object Priority, Area, Task, Now, @{ n = 'How'; e = { $_.How -join ' | ' } } | Export-Csv -LiteralPath $todoCsvPath -NoTypeInformation -Encoding UTF8
 
-$col = 'Green'; if ($nHigh) { $col = 'Red' } elseif ($nMed) { $col = 'Yellow' }
+$hCol = 'Red'; if ($hardScore -ge 75) { $hCol = 'Green' } elseif ($hardScore -ge 50) { $hCol = 'Yellow' }
 Write-Rule "Scan complete in $elapsed s"
-Write-Stat 'Verdict' $verdict $col
-Write-Stat 'Findings' ("High {0}    Medium {1}    Low {2}" -f $nHigh, $nMed, $nLow) $col
+Write-Stat 'Hardening' ("{0}/100 - {1}    {2} of {3} checks done" -f $hardScore, $headline, $hPass, $hScored) $hCol
+Write-Stat 'To-do' ("Must do {0}    Should do {1}    Optional {2}" -f $nTodo.Must, $nTodo.Should, $nTodo.Optional) $(if ($nTodo.Must) { 'Yellow' } else { 'Green' })
+foreach ($it in @($Todo | Where-Object Priority -eq 'Must')) { Write-Host '      must  ' -NoNewline -ForegroundColor Yellow; Write-Host $it.Task -ForegroundColor White }
+Write-Stat 'Unused apps' ("{0} not used for {1}+ days" -f $UnusedApps.Count, $UnusedDays) 'Gray'
+$col = 'Green'; if ($nHigh) { $col = 'Yellow' } elseif ($nMed) { $col = 'Gray' }
+Write-Stat 'To review' ("{0} flagged item(s): High {1}    Medium {2}    Low {3}  (check each; normal software often triggers these)" -f $Findings.Count, $nHigh, $nMed, $nLow) $col
+if ($nExcluded) { Write-Stat 'Excluded' ("{0} known false alarm(s), in {1} group(s) - see the end of Things to review" -f $nExcluded, $exRows.Count) 'DarkGray' }
 foreach ($tac in $TacticOrder) {
     $h = @($Findings | Where-Object { $_.Tactic -eq $tac -and $_.Severity -eq 'High' }).Count
     $m = @($Findings | Where-Object { $_.Tactic -eq $tac -and $_.Severity -eq 'Medium' }).Count
     if ($h -or $m) {
         Write-Host ('      ' + $tac.PadRight(24)) -NoNewline -ForegroundColor DarkGray
-        Write-Host ("high {0}  medium {1}" -f $h, $m) -ForegroundColor $(if ($h) { 'Red' } else { 'Yellow' })
+        Write-Host ("high {0}  medium {1}" -f $h, $m) -ForegroundColor $(if ($h) { 'Yellow' } else { 'Gray' })
     }
-}
-Write-Stat 'Scores' ("Risk {0}/100 ({1})    Hardening {2}/100    App hygiene {3}/100" -f [int]$riskScore, $riskBand, [int]$hardScore, [int]$appScore) $col
-Write-Stat 'Hardening' ("{0} pass, {1} fail, {2} warn" -f $hPass, $nFail, $nWarn) $(if ($nFail) { 'Yellow' } else { 'Green' })
-Write-Stat 'Apps' ("{0} known apps checked, {1} fail, {2} warn, {3} update(s) pending" -f $AppFound.Count, $appFails, $appWarns, $WingetRows.Count) $(if ($appFails) { 'Yellow' } else { 'Green' })
+}Write-Stat 'Apps' ("{0} known apps checked, {1} fail, {2} warn, {3} update(s) pending" -f $AppFound.Count, $appFails, $appWarns, $WingetRows.Count) $(if ($appFails) { 'Yellow' } else { 'Green' })
 $cveCol = 'Green'; if (@($cveApps | Where-Object Verdict -eq 'High').Count) { $cveCol = 'Red' } elseif ($cveApps.Count) { $cveCol = 'Yellow' }
 Write-Stat 'CVEs' ("{0} published flaw(s) in {1} app version(s), {2} exploited in the wild" -f @($CveRows).Count, $cveApps.Count, $kevCount) $cveCol
 foreach ($c in @($cveApps | Select-Object -First 8)) {
@@ -2965,5 +3568,9 @@ Write-Stat 'App guide' $mdPath
 Write-Stat 'CSV' $csvPath
 Write-Stat '' $appCsvPath
 Write-Stat '' $cveCsvPath
+if ($exRows.Count) { Write-Stat '' $exCsvPath }
+if ($BaselineRows.Count) { Write-Stat '' $blCsvPath }
+Write-Stat '' $hCsvPath
+Write-Stat '' $todoCsvPath
 Write-Host ''
 Invoke-Item -LiteralPath $htmlPath

@@ -1,6 +1,11 @@
 # reports, backups and logs describe this PC's weak points: never publish
 output/
+# this PC's own known false alarms (fingerprints of its findings)
+known-false-alarms.local.csv
 # secrets (NVD API key)
 .env
 # per-machine Claude Code settings
 .claude/settings.local.json
+
+# Microsoft security baselines: download them yourself (README)
+baselines/

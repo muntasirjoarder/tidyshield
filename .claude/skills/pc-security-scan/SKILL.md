@@ -38,7 +38,11 @@ Copy this checklist into the conversation and tick it off:
 
 Step notes:
 - **3** Confirm before labelling: `Test-Path` an app's exe before trusting its CVEs; read an unknown app's
-  uninstall entry (Publisher, URLInfoAbout); check a process's parent and times.
+  uninstall entry (Publisher, URLInfoAbout); check a process's parent and times. Tell the user how many
+  findings were excluded as known false alarms (TRIAGE.md "Excluded automatically"). Add a fingerprint to
+  `known-false-alarms.local.csv` only with the user's OK. Baseline differences (`-baseline.csv`): TRIAGE.md
+  "Microsoft security baseline differences"; Set-Hardening does not apply them. The report leads with a
+  priority-weighted hardening score and a to-do list (`-todo.csv`): TRIAGE.md "Report priorities".
 - **6** Items: `StaleFirewall WritablePath SmbSigning Llmnr AutoRun ProcessAudit ScriptBlockLogging LogSizes`,
   plus the user's-call items `RdpOff UacAlwaysNotify ScriptHostOff` (TRIAGE.md). `-Apply` requires `-Only`.
   `-PathFolders` limits WritablePath to the folders the user approved. Items marked MANUAL are the user's call.
@@ -53,8 +57,8 @@ Step notes:
 
 | Script | Does | Changes system |
 |---|---|---|
-| Invoke-Scan.ps1 | runs the scanner with the NVD key, prints report paths; `-SkipCveLookup` for offline | no |
-| Get-ScanSummary.ps1 | severity counts, technique diff vs previous run, details, hardening gaps, unused apps | no |
+| Invoke-Scan.ps1 | runs the scanner with the NVD key, prints report paths; `-SkipCveLookup` skips the CVE lookup | no |
+| Get-ScanSummary.ps1 | severity counts, technique diff vs previous run, details, to-do list, hardening gaps, unused apps | no |
 | Backup-State.ps1 | restore point (max 1 per 24 h), firewall/audit/SMB/registry exports, folder ACLs | restore point only |
 | Set-Hardening.ps1 | reports items; `-Apply` fixes and re-checks them | with -Apply |
 | Update-Apps.ps1 | winget upgrades one at a time, user-scope retry, log | with -Apply |
