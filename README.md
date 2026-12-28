@@ -50,7 +50,6 @@ and undo in History.
 - **Flagged items are checked twice**: `app\SecondLook.ps1` drops an item only on evidence, such as an exact copy of an installed file or a
   Store app Windows verified, never because of its name. What it dropped stays listed with the reason.
 - **Browser settings are set as policies**, so the browser then says it is "managed by your organisation". Undo removes that.
-- **Replaces ScanMe**, the app's first name: the installer removes it and keeps its history.
 - **Build it**: `app\build.ps1` in PowerShell. You only need Windows: the script downloads Inno Setup and Microsoft
   WebView2 once and checks their hashes. The installer lands in `app\build`.
 - **Not signed**: Windows SmartScreen warns about an unknown publisher until you sign it with your own certificate.
