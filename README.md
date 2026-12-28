@@ -4,6 +4,11 @@ A free, open-source Windows app that checks your PC for signs of a break-in, fix
 up startup. It explains everything in plain words and changes nothing until you say so.
 
 <p align="center">
+  <img src="docs/demo.webp" alt="60-second TidyShield demo: run a scan, see the results, apply fixes, undo them in History, free up space and turn off slow startup apps" width="800"><br>
+  <em>60-second demo. The results shown are made up, and real scans take a few minutes.</em>
+</p>
+
+<p align="center">
   <a href="https://github.com/muntasirjoarder/tidyshield/releases/download/v1.2.1/TidyShield-Setup-1.2.1.exe"><img src="docs/download-button.svg" alt="Download TidyShield for Windows" width="380"></a><br>
   Version 1.2.1, 2.3 MB. 64-bit Windows 10 (1809 or later) or Windows 11.<br>
   <a href="#windows-or-your-antivirus-warns-you">Got a warning?</a> &nbsp;|&nbsp;
