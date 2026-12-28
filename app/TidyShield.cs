@@ -231,7 +231,8 @@ class MainForm : Form
     // the page asks for a key, never for an address
     static readonly Dictionary<string, string> Pages = new Dictionary<string, string> {
         { "encryption", "ms-settings:deviceencryption" }, { "accounts", "ms-settings:otherusers" }, { "security", "windowsdefender:" }, { "network", "ms-settings:network" },
-        { "update", "ms-settings:windowsupdate" }, { "store", "ms-windows-store:" }, { "signin", "ms-settings:signinoptions" }, { "nvd", "https://nvd.nist.gov/developers/request-an-api-key" } };
+        { "update", "ms-settings:windowsupdate" }, { "store", "ms-windows-store:" }, { "signin", "ms-settings:signinoptions" }, { "nvd", "https://nvd.nist.gov/developers/request-an-api-key" },
+        { "source", "https://github.com/muntasirjoarder/tidyshield" }, { "releases", "https://github.com/muntasirjoarder/tidyshield/releases" }, { "issues", "https://github.com/muntasirjoarder/tidyshield/issues" } };
     readonly WebView2 web = new WebView2 { Dock = DockStyle.Fill, DefaultBackgroundColor = Color.FromArgb(13, 68, 81) };
     Engine running; bool closing;
 
