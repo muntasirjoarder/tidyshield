@@ -3,7 +3,20 @@
 A free, open-source Windows app that checks your PC for signs of a break-in, fixes weak settings, frees up space and speeds
 up startup. It explains everything in plain words and changes nothing until you say so.
 
-**[Download the installer](https://github.com/muntasirjoarder/tidyshield/releases)** (64-bit Windows 10 1809 or later, or Windows 11)
+<p align="center">
+  <a href="https://github.com/muntasirjoarder/tidyshield/releases/download/v1.2.1/TidyShield-Setup-1.2.1.exe"><img src="docs/download-button.svg" alt="Download TidyShield for Windows" width="380"></a><br>
+  Version 1.2.1, 2.3 MB. 64-bit Windows 10 (1809 or later) or Windows 11.<br>
+  <a href="#windows-or-your-antivirus-warns-you">Got a warning?</a> &nbsp;|&nbsp;
+  <a href="#is-it-safe">Is it safe?</a> &nbsp;|&nbsp;
+  <a href="#build-it-yourself">Build it yourself</a> &nbsp;|&nbsp;
+  <a href="https://github.com/muntasirjoarder/tidyshield/releases">All versions</a>
+</p>
+
+**A scan only looks. Nothing is sent to us. Your PC changes only when you click a fix.** [See how it works](#is-it-safe)
+
+> [!NOTE]
+> **Expect a warning when you download it.** TidyShield is new and not signed yet, so Edge, Windows or your antivirus may stop it.
+> [Here is what each warning means and what to do](#windows-or-your-antivirus-warns-you). Download it only from this page.
 
 ![Scan screen: checks grouped by area, with what to fix](docs/screens/scan.png)
 
@@ -13,9 +26,107 @@ up startup. It explains everything in plain words and changes nothing until you 
 
 *The screens show made-up data.*
 
-- **Scan** only looks. **Fix** makes the change for you, and can undo setting changes. You get written steps only where an app can't do the job.
-- **Before you install:** the installer isn't signed yet, so Windows shows "unknown publisher". Each release lists the file's SHA256, so you can
-  check your download with `Get-FileHash`. The app needs administrator rights to read security logs and change settings.
+## Is it safe?
+
+It's right to be careful with an app that asks for administrator rights. Here is what TidyShield does, and how you can check it.
+
+> [!IMPORTANT]
+> - **A scan only looks.** It changes none of your settings, apps or files. The only thing it saves is its own report, on your PC.
+> - **We receive nothing.** TidyShield has no server, no account, no ads and no tracking. We can't see your PC or your report. All we see is GitHub's download count.
+> - **It changes something only when you ask for it**, by clicking a fix, clean-up or update.
+> - **Your settings are backed up before a fix**, and most setting changes can be undone with one click.
+> - **All of TidyShield's code is on this page.** Anyone can read it, or build the app from it.
+
+```mermaid
+flowchart TD
+    A([You click Scan]) --> B[Reads settings, security logs<br>and the list of installed apps]
+    B --> C[Report saved on your PC]
+    C --> D{You choose<br>what to fix}
+    D -- Nothing --> E([Nothing changes])
+    D -- You click a fix --> F[Saves your current settings]
+    F --> G[Makes that change<br>and checks that it worked]
+    G --> H([Listed in History,<br>with Undo where possible])
+    B -. Only if you turn on<br>the online look-up .-> I[(Public lists of<br>security flaws)]
+```
+
+| You may wonder | Answer |
+|---|---|
+| Why does it need administrator rights? | Windows only lets administrators read security logs and change security settings. |
+| Does it send anything to anyone? | Nothing to us, and nothing about you or your files to anyone. It checks for app and Windows updates through Microsoft's own tools. The online look-up is **off** until you turn it on; it then sends app names and version numbers to `nvd.nist.gov` and flaw numbers to `api.first.org`. The window is shown by Microsoft Edge WebView2, which may contact Microsoft by itself. |
+| What can't be undone? | App and Windows updates, uninstalled apps, cleaned files, moved folders, removed firewall rules, locked program folders and restore points. |
+| Where is my data? | In `C:\ProgramData\TidyShield`. Only administrators can change it. |
+| How do I remove it? | **Settings > Apps > TidyShield > Uninstall**. It asks if you also want to delete your reports and backups. Fixes you made stay, so undo any you don't want first. |
+| Can it promise that my PC is clean? | No. No tool can. Keep your antivirus on: TidyShield doesn't replace it. |
+
+**Check it yourself:** everything that reads or changes your PC is in [`app/Engine.ps1`](app/Engine.ps1), the
+[scanner](pc_attack_surface_scan.ps1) and the [fix scripts](.claude/skills). They are plain text, and they are installed as plain text too, in
+`C:\Program Files\TidyShield\tools`. Found something that worries you? [Tell us](https://github.com/muntasirjoarder/tidyshield/issues).
+
+## Windows or your antivirus warns you
+
+**Why it happens:** a *signature* tells Windows who made a program, and a *reputation* builds up as more people download it. TidyShield has
+neither yet. It also reads security settings and runs PowerShell as administrator, which some malware does too. A warning doesn't prove that
+a file is harmful, but don't ignore it: check the file first.
+
+### 1. Check your download
+
+Open PowerShell from the Start menu and paste this:
+
+```powershell
+(Get-FileHash "$HOME\Downloads\TidyShield-Setup-1.2.1.exe").Hash -eq '3c56cb3ba06abcb7b56e2dd1532ef064768c5c37cf314a437e3760b1a628a58f'
+```
+
+**True** means it is exactly the file published here. **False** means it isn't: delete it and don't run it. An error usually means the file is in another folder.
+
+### 2. Find your warning
+
+| What you see | What it means | What to do |
+|---|---|---|
+| **Edge:** "isn't commonly downloaded" | Few people have downloaded this file | In Downloads, point to the file, then select **... > Keep > Show more > Keep anyway**. Then do the check above. |
+| **Windows:** "Windows protected your PC" | The maker is not known to Windows | If the check said True, select **More info > Run anyway**. |
+| **Windows:** "Do you want to allow this app..." with an unknown publisher | It needs administrator rights and isn't signed | Select **Yes** if you started it yourself. |
+| **Smart App Control** blocked it | Windows 11 blocks unsigned apps in this mode | Don't turn Smart App Control off for this. Wait for a signed version. |
+| **Sophos:** "Malicious behavior prevented", *Lockdown*. The app closes when you start a scan | Sophos probably stopped the app from starting PowerShell, which every scan needs. Seen on one PC; we are looking into it | See below. |
+| **Another antivirus** blocks or removes it | It may not know the file, or not like what it does | See below. |
+| "TidyShield needs Microsoft Edge WebView2" | A Microsoft part that shows the window is missing | Select **Yes** to open Microsoft's download page, install it, then open TidyShield again. |
+| It won't install on a work or school PC | Your IT team controls what runs | Ask them first. |
+
+### If your antivirus blocks it
+
+> [!WARNING]
+> **Don't turn your antivirus off.** If you aren't sure, leave TidyShield blocked. That is a perfectly good choice.
+
+1. [Open an issue](https://github.com/muntasirjoarder/tidyshield/issues) with the antivirus name, the exact words of the warning and the TidyShield version. Don't attach reports: they list your PC's weak points.
+2. Report it to your antivirus maker as a possible false alarm, so that they can check the file.
+3. If you checked the file and decide to trust it, allow only `C:\Program Files\TidyShield\TidyShield.exe`, never a whole folder or drive. Remove that exception if you uninstall TidyShield.
+
+## Build it yourself
+
+Would you rather not trust a ready-made file? Read the code and make your own. You need only Windows and
+[Git](https://git-scm.com/downloads/win), and no programming knowledge.
+
+1. Open PowerShell and get the code of version 1.2.1:
+
+   ```powershell
+   git clone --branch v1.2.1 https://github.com/muntasirjoarder/tidyshield.git
+   cd tidyshield
+   ```
+
+2. Build it. The first time, this downloads two tools, [Inno Setup](https://jrsoftware.org/isinfo.php) and Microsoft WebView2, and stops if either isn't the expected file:
+
+   ```powershell
+   Set-ExecutionPolicy -Scope Process Bypass
+   .\app\build.ps1
+   ```
+
+3. Your installer is in `app\build`. To try the program without installing it, run `app\build\app\TidyShield.exe`.
+
+The first command in step 2 lets scripts run in that window only. Your file will have a different hash from ours, because each build
+stores its own date and time. It isn't signed either, so your antivirus may still warn you.
+
+To change the code or run the tests, see [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## Use it without the app
 
 The app is built on PowerShell tools that you can also use without it:
 
@@ -50,10 +161,6 @@ and undo in History.
 - **Flagged items are checked twice**: `app\SecondLook.ps1` drops an item only on evidence, such as an exact copy of an installed file or a
   Store app Windows verified, never because of its name. What it dropped stays listed with the reason.
 - **Browser settings are set as policies**, so the browser then says it is "managed by your organisation". Undo removes that.
-- **Build it**: `app\build.ps1` in PowerShell. You only need Windows: the script downloads Inno Setup and Microsoft
-  WebView2 once and checks their hashes. The installer lands in `app\build`.
-- **Not signed**: Windows SmartScreen warns about an unknown publisher until you sign it with your own certificate.
-- **Runs as administrator**, because reading security logs and changing settings needs it.
 - **Your data** (reports, backups, undo records) is in `C:\ProgramData\TidyShield`. Only administrators can change it. The
   uninstaller asks before deleting it.
 - **Can't be undone in the app**: app updates, uninstalled apps, cleaned files, moved folders, removed firewall rules and locked program

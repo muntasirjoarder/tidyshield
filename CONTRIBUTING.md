@@ -46,5 +46,6 @@ ask for a private contact there.
 ## Releases (maintainer)
 
 Merge to `main`, set the version in `app/build.ps1`, build, then tag that commit `v<version>` and attach the installer with its SHA256.
+Then update the version, download link, size and SHA256 in `README.md`: the download button points at one exact file.
 
 By contributing you agree that your work is under the [MIT license](LICENSE).
