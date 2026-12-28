@@ -1,18 +1,30 @@
-# scanme: Windows PC security scan and space/speed tools
+# TidyShield
 
-PowerShell tools for a Windows 10/11 PC. They check it for signs of compromise, weak settings and apps with known
-vulnerabilities. They watch its network traffic for malware "calling home". They also find what fills the disk and
-slows the PC down.
+A free, open-source Windows app that checks your PC for signs of a break-in, fixes weak settings, frees up space and speeds
+up startup. It explains everything in plain words and changes nothing until you say so.
 
-The reports are read-only. The fixes are separate scripts, and they change nothing until you name exactly what to
-change.
+**[Download the installer](https://github.com/muntasirjoarder/tidyshield/releases)** (64-bit Windows 10 1809 or later, or Windows 11)
 
-There are two ways to use them:
+![Scan screen: checks grouped by area, with what to fix](docs/screens/scan.png)
+
+| Fix | Free space | Speed up |
+|---|---|---|
+| ![Fix screen: a button for each fix](docs/screens/fix.png) | ![Free space screen: what fills the drive and what is safe to clean](docs/screens/space.png) | ![Speed up screen: start times and apps that start with Windows](docs/screens/speed.png) |
+
+*The screens show made-up data.*
+
+- **Scan** only looks. **Fix** makes the change for you, and can undo setting changes. You get written steps only where an app can't do the job.
+- **Before you install:** the installer isn't signed yet, so Windows shows "unknown publisher". Each release lists the file's SHA256, so you can
+  check your download with `Get-FileHash`. The app needs administrator rights to read security logs and change settings.
+
+The app is built on PowerShell tools that you can also use without it:
 
 - **On their own**: run the scripts in PowerShell. You don't need any other software. The [runbook](#runbook)
-  below walks you through it.
+  below walks you through it. Reports are read-only. The fix scripts change nothing until you name exactly what to change.
 - **With [Claude Code](https://claude.com/claude-code)**: two skills in `.claude/skills` let Claude run the
   reports and explain them in plain words. After you approve each list of changes, Claude applies the fixes.
+
+Want to help? See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## What's in here
 
@@ -22,6 +34,52 @@ There are two ways to use them:
 | `pc_beacon_monitor.ps1` | Watches outbound connections for hours or days and flags malware-style "phone home" traffic: regular timing, raw IP addresses, odd ports, tunnel domains, unsigned programs. | No |
 | `.claude/skills/pc-security-scan` | Claude Code skill plus scripts. They summarise the scan, take a backup, apply hardening, and update or uninstall apps. | Only with `-Apply` |
 | `.claude/skills/pc-space-speed` | Claude Code skill plus scripts. The reports cover disk space, boot and startup load, heat and throttling, disk health and unexpected shutdowns. The fixes clean caches, turn off startup items and move dev caches to another drive. | Only with `-Apply` |
+
+## The TidyShield app
+
+The app uses the same scripts as this repository, asks before it changes anything, and writes down every scan, fix, clean-up
+and undo in History.
+
+- **Fits the PC it runs on**: every scan looks up the Windows edition and language, laptop or desktop, work-managed or not, antivirus,
+  browsers, installed apps, drives and BIOS, and builds the checks, buttons and steps from that. Nothing is preset for one PC.
+- **Standard users**: if you start the app with another account's password, personal settings (startup apps, files to clean) are those
+  of that account. The app says so.
+- **Fix does the work**: click a fix and the app makes the change, checks that it stayed, and can undo it. Changes that affect how you use
+  the PC, and uninstalling apps you no longer use, are never part of "Fix all" and always ask first. You get written steps only where an app can't do it (BIOS settings, a new
+  account, your drive's recovery key), with the reason, or when a fix fails.
+- **Flagged items are checked twice**: `app\SecondLook.ps1` drops an item only on evidence, such as an exact copy of an installed file or a
+  Store app Windows verified, never because of its name. What it dropped stays listed with the reason.
+- **Browser settings are set as policies**, so the browser then says it is "managed by your organisation". Undo removes that.
+- **Replaces ScanMe**, the app's first name: the installer removes it and keeps its history.
+- **Build it**: `app\build.ps1` in PowerShell. You only need Windows: the script downloads Inno Setup and Microsoft
+  WebView2 once and checks their hashes. The installer lands in `app\build`.
+- **Not signed**: Windows SmartScreen warns about an unknown publisher until you sign it with your own certificate.
+- **Runs as administrator**, because reading security logs and changing settings needs it.
+- **Your data** (reports, backups, undo records) is in `C:\ProgramData\TidyShield`. Only administrators can change it. The
+  uninstaller asks before deleting it.
+- **Can't be undone in the app**: app updates, uninstalled apps, cleaned files, moved folders, removed firewall rules and locked program
+  folders. The app says so first.
+- **Tests**: `app\Test-Engine.ps1` checks the commands on things it makes itself. `app\ui\demo.html`, opened through a
+  local web server, shows every screen with made-up data (add `?new`, `?alarm` or `?fail`).
+
+### NVD key (optional)
+
+The app can look up known security flaws for your installed app versions in NVD, the US government's list. A free key makes that about
+10 times faster. Set it up in the app under **Settings > NVD key for the online look-up**:
+
+1. Open <https://nvd.nist.gov/developers/request-an-api-key> (the app has a button for it).
+2. Fill in your email address. For the organisation name, your own name is fine. For the type, choose **Personal Use / Not Listed**.
+3. Scroll to the end of the terms, tick **I agree to the Terms of Use**, then select **Submit**.
+4. Open the email from NVD and select its link within 7 days. The link works only once.
+5. Copy the key from that page straight away: NVD never shows it again.
+6. Paste it in Settings and select **Save key**. The app checks it with NVD first.
+
+Everyone needs their own key: NVD doesn't allow sharing one. The app stores yours encrypted for your Windows account. If you ask for another key
+with the same email address, opening its link turns the old key off.
+
+![Settings: steps to get an NVD key, and the box to paste it in](docs/screens/nvd-key.png)
+
+This product uses the NVD API but is not endorsed or certified by the NVD.
 
 ## Privacy and network use
 
@@ -49,13 +107,13 @@ There are two ways to use them:
   [Sysinternals download](https://learn.microsoft.com/sysinternals/downloads/sysmon).
 - Optional: Claude Code, for the skills.
 
-## Download
+## Download the scripts
 
 With git:
 
 ```powershell
-git clone https://github.com/muntasirjoarder/scanme.git
-cd scanme
+git clone https://github.com/muntasirjoarder/tidyshield.git
+cd tidyshield
 ```
 
 Or click **Code > Download ZIP** on GitHub and extract it. Windows marks files from a ZIP as downloaded from
@@ -85,11 +143,11 @@ the PowerShell window. The two HTML reports open in your browser when they're re
 2. Go to the folder and allow scripts for this window only (your system setting doesn't change):
 
    ```powershell
-   cd C:\path\to\scanme
+   cd C:\path\to\tidyshield
    Set-ExecutionPolicy -Scope Process Bypass
    ```
 
-3. **Once only, optional:** save your NVD API key as a user environment variable. Then open a new PowerShell window
+3. **Once only, optional:** [get an NVD key](#nvd-key-optional) and save it as a user environment variable. Then open a new PowerShell window
    so it sees the variable.
 
    ```powershell
@@ -123,7 +181,8 @@ Then the HTML report opens.
 | `AttackSurface-<PC>-<time>-apps.csv` | Settings checks for known apps (browsers, Office, Java, ...) and apps not used in 90+ days: App, Setting, Status, Current, Fix |
 | `AttackSurface-<PC>-<time>-cves.csv` | Known vulnerabilities in your app versions: CVE, CVSS, Exploited (CISA), Ransomware, EPSS, FixedIn, vendor action, link |
 | `AttackSurface-<PC>-<time>-todo.csv` | The to-do list: Priority, Area, Task, Now, How |
-| `AttackSurface-<PC>-<time>-hardening.csv` | Every Windows check: Priority, Status, Control, Current, Fix, Counters |
+| `AttackSurface-<PC>-<time>-hardening.csv` | Every Windows check: Priority, Status, Control, Current, Fix, Counters, Task |
+| `AttackSurface-<PC>-<time>-updates.csv` | Pending winget updates (only when there are any): Name, Id, Installed, Available |
 | `AttackSurface-<PC>-<time>-baseline.csv` | Every setting in Microsoft's security baselines compared with this PC (only when a baseline is downloaded): Result, Set, Area, Setting, Baseline, Now, Product |
 | `App-Hardening-Guide-<PC>-<time>.md` | A tick-box hardening checklist for the apps you actually have |
 
@@ -320,7 +379,20 @@ in Run 4.
 Each fix script shows what it would do unless you add `-Apply`, and `-Apply` needs the exact items you choose. Read the
 dry run before applying.
 
-Recommended order:
+**Dashboard:** after a scan, this opens a window with everything left to fix, what is ongoing and what is done:
+
+```powershell
+.\.claude\skills\pc-security-scan\scripts\Show-Dashboard.ps1
+```
+
+- **Automatic fixes** (hardening items and winget updates): **Apply all**, or tick some and **Apply selected**. It shows
+  the list and asks first, takes a backup, then runs them one at a time. "Your call" items change how you use the PC, so
+  Apply all leaves them out: tick them yourself.
+- **Manual fixes**: select one for steps written for your PC, and mark it Start or Mark done. Progress is kept until a
+  newer scan. The same steps are saved as `Manual-Fix-Runbook-<PC>.md`.
+- Uninstalling apps is not automated here: use `Uninstall-Apps.ps1`.
+
+Or run the scripts yourself, in this order:
 
 1. **Back up:** `Backup-State.ps1`. It makes a restore point (Windows allows one per 24 hours). It also exports the
    firewall, audit policy, SMB settings and security registry keys to `output\backup-<time>\`.
@@ -355,8 +427,10 @@ Script details are in [Script reference](#script-reference). Full help for any s
 
 | File or folder | Made by | Contents |
 |---|---|---|
-| `AttackSurface-<PC>-<time>.html` and `-findings.csv`, `-todo.csv`, `-hardening.csv`, `-apps.csv`, `-cves.csv`, `-excluded.csv`, `-baseline.csv` | Security scan | Report, flagged items, to-do list, Windows checks, app checks, vulnerabilities, excluded false alarms, baseline comparison |
+| `AttackSurface-<PC>-<time>.html` and `-findings.csv`, `-todo.csv`, `-hardening.csv`, `-updates.csv`, `-apps.csv`, `-cves.csv`, `-excluded.csv`, `-baseline.csv` | Security scan | Report, flagged items, to-do list, Windows checks, app checks, vulnerabilities, excluded false alarms, baseline comparison |
 | `App-Hardening-Guide-<PC>-<time>.md` | Security scan | Hardening checklist for your apps |
+| `Manual-Fix-Runbook-<PC>.md` | `Runbook.ps1`, `Show-Dashboard.ps1` | Steps for the fixes you make by hand |
+| `dashboard-<date>.log`, `dashboard-state.json` | `Show-Dashboard.ps1` | What it ran, with full output; your progress |
 | `last-run-console.txt` | `Invoke-Scan.ps1` | Console output of the last scan run through the skill |
 | `Beacon-Report-*.html`, `Beacon-Findings-*.csv`, `Beacon-Capture-*.csv` | Beacon monitor | Report, findings, raw capture |
 | `space-<time>.txt` / `.csv` | `Get-SpaceReport.ps1` | Disk space report |
@@ -395,6 +469,8 @@ Run these from an elevated PowerShell after `Set-ExecutionPolicy -Scope Process 
 .\Invoke-Scan.ps1                      # run the scanner with your NVD key; reports go to <repo>\output
 .\Get-ScanSummary.ps1                  # severity counts, changes since the last scan, hardening gaps, unused apps
 .\Set-Hardening.ps1                    # report which hardening items are OK / TODO (no changes)
+.\Show-Dashboard.ps1                   # window: what to fix, ongoing, done; apply all or selected
+.\Runbook.ps1                          # write the manual-fix steps for this PC
 .\Backup-State.ps1                     # restore point + firewall, audit, SMB and registry exports
 .\Set-Hardening.ps1 -Apply -Only SmbSigning,Llmnr,AutoRun
 .\Update-Apps.ps1 -Id Google.Chrome    # dry run; add -Apply to upgrade with winget
@@ -454,7 +530,7 @@ the same command again to clean up leftovers.
 | Warnings that checks were skipped | Run PowerShell as administrator |
 | CVE lookup slow or rate-limited | Add an NVD API key, or use `-SkipCveLookup` |
 | No pending-updates list | Install "App Installer" from the Microsoft Store to get winget |
-| Script blocked after a ZIP download | Read it, then `Unblock-File` (see Download) |
+| Script blocked after a ZIP download | Read it, then `Unblock-File` (see Download the scripts) |
 | Beacon monitor ended without a report | The PC was shut down, restarted or signed out. Rebuild the report with `-AnalyzeCsv` (Run 2). |
 | Beacon report's DNS section is empty | That section needs Sysmon (see Requirements) |
 
@@ -464,6 +540,8 @@ the same command again to clean up leftovers.
 pc_attack_surface_scan.ps1        security scan (standalone)
 known-false-alarms.csv            fingerprints of known false alarms the scan excludes
 pc_beacon_monitor.ps1             network beacon monitor (standalone)
+app/                              the TidyShield app: window, engine, screens, installer script, build.ps1
+docs/screens/                     pictures for this page
 .claude/skills/pc-security-scan/  SKILL.md, TRIAGE.md, scripts/
 .claude/skills/pc-space-speed/    SKILL.md, REFERENCE.md, scripts/
 output/                           your reports, backups and logs (git-ignored, created on first run)

@@ -70,7 +70,7 @@ if ($Deep) {
     Remove-Item -LiteralPath $tmp -ErrorAction SilentlyContinue
     $sys.Add([pscustomobject]@{ Item = 'Component store (WinSxS)'; Path = "$env:SystemRoot\WinSxS"; GB = ''; Note = ($d | ForEach-Object { $_.Trim() -replace '\s{2,}', ' ' }) -join '; ' })
 }
-$sys | ForEach-Object { Add-Row 'System' $_.Item $_.Path $(if ("$($_.GB)" -match '^[\d.,]+$') { [double]($_.GB -replace ',', '') * 1GB } else { 0 }) $_.Note }
+$sys | ForEach-Object { Add-Row 'System' $_.Item $_.Path $(if ("$($_.GB)" -match '^[\d.,]+$') { [double]::Parse($_.GB, [Globalization.CultureInfo]::CurrentCulture) * 1GB } else { 0 }) $_.Note }
 Show 'System files (change in settings, never delete by hand)' $sys
 
 # ---------- WSL and Docker disks

@@ -35,6 +35,10 @@ function Get-StaleFirewallRules {
 }
 
 # ---------- writable folders in the machine PATH
+function Test-ProcAudit {   # auditpol prints its words in the Windows language; its backup file ends each line with a number (1 success, 3 both)
+    $t = Join-Path $env:TEMP "pss-audit-$([guid]::NewGuid().ToString('N')).csv"
+    try { auditpol /backup "/file:$t" | Out-Null; [bool](Select-String -LiteralPath $t -Pattern "$([regex]::Escape($procAuditGuid)).*,[13]\s*$" -Quiet) } finally { Remove-Item -LiteralPath $t -Force -ErrorAction SilentlyContinue }
+}
 $NonAdminSids = 'S-1-1-0', 'S-1-5-11', 'S-1-5-32-545', 'S-1-5-4'          # Everyone, Authenticated Users, Users, INTERACTIVE
 $AdminOwners  = 'S-1-5-32-544', 'S-1-5-18', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464'   # Administrators, SYSTEM, TrustedInstaller
 $R = [System.Security.AccessControl.FileSystemRights]
@@ -114,8 +118,8 @@ $items = @(
         Ok  = { (Get-Dword 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer' 'NoDriveTypeAutoRun') -eq 255 }
         Fix = { Set-Dword 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer' 'NoDriveTypeAutoRun' 255 } }
     [pscustomobject]@{ Name = 'ProcessAudit'; Want = 'Process Creation success audited, with command lines'
-        Now = { "$((auditpol /get /subcategory:$procAuditGuid /r | ConvertFrom-Csv).'Inclusion Setting'); cmdline=$(Get-Dword 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System\Audit' 'ProcessCreationIncludeCmdLine_Enabled')" }
-        Ok  = { ((auditpol /get /subcategory:$procAuditGuid /r | ConvertFrom-Csv).'Inclusion Setting' -match 'Success') -and (Get-Dword 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System\Audit' 'ProcessCreationIncludeCmdLine_Enabled') -eq 1 }
+        Now = { "success=$(Test-ProcAudit); cmdline=$(Get-Dword 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System\Audit' 'ProcessCreationIncludeCmdLine_Enabled')" }
+        Ok  = { (Test-ProcAudit) -and (Get-Dword 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System\Audit' 'ProcessCreationIncludeCmdLine_Enabled') -eq 1 }
         Fix = { auditpol /set /subcategory:$procAuditGuid /success:enable | Out-Null; Set-Dword 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System\Audit' 'ProcessCreationIncludeCmdLine_Enabled' 1 } }
     [pscustomobject]@{ Name = 'ScriptBlockLogging'; Want = 'EnableScriptBlockLogging=1'
         Now = { "EnableScriptBlockLogging=$(Get-Dword 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\PowerShell\ScriptBlockLogging' 'EnableScriptBlockLogging')" }

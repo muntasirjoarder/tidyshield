@@ -9,3 +9,7 @@ known-false-alarms.local.csv
 
 # Microsoft security baselines: download them yourself (README)
 baselines/
+
+# app build output and downloaded build tools
+app/.tools/
+app/build/

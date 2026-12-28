@@ -70,6 +70,9 @@
 .PARAMETER SkipWinget     Skip the winget pending-updates check.
 .PARAMETER SkipCveLookup  Do not look up published vulnerabilities (with -SkipWinget too, the scan stays offline).
 .PARAMETER CveLookupAllApps  Also try to auto-match every other installed app to NVD (slow without an API key).
+.PARAMETER NoOpen         Do not open the report in the browser at the end.
+.PARAMETER OwnDir         Folder with earlier versions of these scripts, so an update does not make the old ones look strange.
+                          Give only a folder that needs admin rights to change.
 .PARAMETER NvdApiKey      Free NVD API key (https://nvd.nist.gov/developers/request-an-api-key) - ~10x faster lookups.
                           Can also be set in the NVD_API_KEY environment variable.
 
@@ -90,6 +93,8 @@ param(
     [switch]$SkipWinget,
     [switch]$SkipCveLookup,
     [switch]$CveLookupAllApps,
+    [switch]$NoOpen,
+    [string]$OwnDir,
     [string]$NvdApiKey = $env:NVD_API_KEY
 )
 
@@ -660,6 +665,15 @@ function Get-Evt([string]$Log, [int[]]$Id, [int]$Max = 500, [int]$Level = 0) {
     if ($Level -gt 0) { $f['Level'] = $Level }
     return @(Get-WinEvent -FilterHashtable $f -MaxEvents $Max -ErrorAction SilentlyContinue)
 }
+# auditpol prints its words in the Windows language; its backup file also has numbers: 0 none, 1 success, 2 failure, 3 both
+function Get-AuditSettings {
+    $t = Join-Path $env:TEMP "pss-audit-$([guid]::NewGuid().ToString('N')).csv"; $h = @{}
+    try {
+        auditpol /backup "/file:$t" 2>$null | Out-Null
+        if (Test-Path -LiteralPath $t) { foreach ($l in Get-Content -LiteralPath $t) { if ($l -match '\{([0-9A-Fa-f-]{36})\}.*,(\d)\s*$' -and -not $h.ContainsKey($Matches[1].ToLower())) { $h[$Matches[1].ToLower()] = [int]$Matches[2] } } }
+    } finally { Remove-Item -LiteralPath $t -Force -ErrorAction SilentlyContinue }
+    $h
+}
 function Get-EvtData($Evt) {
     $h = @{}
     try { foreach ($d in ([xml]$Evt.ToXml()).Event.EventData.Data) { if ($d.Name) { $h[[string]$d.Name] = [string]$d.'#text' } } } catch { }
@@ -673,7 +687,8 @@ $RatRx       = '(?i)(anydesk|teamviewer|rustdesk|screenconnect|connectwise contr
 $TunnelRx    = '(?i)\b(ngrok|cloudflared|tailscale|zerotier|frpc|chisel|ligolo|localtonet|playit|pinggy)\b'
 
 # Known false alarms: exact fingerprints only (see the header). Then this repo's own scripts as they are on disk:
-# Windows logs a whole script file as one script block, so a logged block is excluded only if it IS that file.
+# Windows logs a whole script file as one script block, and may log a { block } inside it on its own, so a logged block
+# is excluded only if it IS that file or an exact, unchanged piece of it (40+ characters).
 # Named files only, never every .ps1 in the folder - the scanner may sit in Downloads next to anything.
 foreach ($f in 'known-false-alarms.csv', 'known-false-alarms.local.csv') {
     $p = Join-Path $PSScriptRoot $f
@@ -681,10 +696,14 @@ foreach ($f in 'known-false-alarms.csv', 'known-false-alarms.local.csv') {
         foreach ($r in @(Import-Csv -LiteralPath $p)) { if ($r.Fingerprint -match '^[0-9a-f]{64}$') { $KnownGood[$r.Fingerprint.ToLower()] = $r.Reason } }
     }
 }
-$ownScripts = @(Join-Path $PSScriptRoot 'pc_attack_surface_scan.ps1'; Join-Path $PSScriptRoot 'pc_beacon_monitor.ps1') +
-              @(Get-ChildItem -Path (Join-Path $PSScriptRoot '.claude\skills\*\scripts\*.ps1') -File | ForEach-Object FullName)
+$ownScripts = @(Join-Path $PSScriptRoot 'pc_attack_surface_scan.ps1'; Join-Path $PSScriptRoot 'pc_beacon_monitor.ps1'; Join-Path $PSScriptRoot 'app\Engine.ps1'; Join-Path $PSScriptRoot 'app\SecondLook.ps1') +
+              @(Get-ChildItem -Path (Join-Path $PSScriptRoot '.claude\skills\*\scripts\*.ps1') -File | ForEach-Object FullName) +
+              @(if ($OwnDir -and (Test-Path -LiteralPath $OwnDir)) { Get-ChildItem -LiteralPath $OwnDir -Filter *.ps1 -File | ForEach-Object FullName })
+$OwnText = @{}
 foreach ($s in $ownScripts) {
-    if (Test-Path -LiteralPath $s -PathType Leaf) { $KnownGood[(Get-Fingerprint ([IO.File]::ReadAllText($s)))] = "this repo's own script ($(Split-Path $s -Leaf))" }
+    if (-not (Test-Path -LiteralPath $s -PathType Leaf)) { continue }
+    $OwnText[(Split-Path $s -Leaf)] = [IO.File]::ReadAllText($s).Replace("`r`n", "`n")
+    $KnownGood[(Get-Fingerprint $OwnText[(Split-Path $s -Leaf)])] = "this repo's own script ($(Split-Path $s -Leaf))"
 }
 
 Write-Banner 'PC attack-surface & compromise scan  -  MITRE ATT&CK mapped' ("$env:COMPUTERNAME  |  admin: $isAdmin  |  lookback: $RecentDays days  |  read-only")
@@ -966,7 +985,7 @@ foreach ($u in $localUsers) {
         Flag 'Low' $T_PE 'T1136.001 Local account' $u.Name "Enabled account; password set $($u.PasswordLastSet)." 'Confirm this account (or its new password) is expected.'
     }
 }
-$admins = @(Get-LocalGroupMember -Group 'Administrators' | ForEach-Object { [string]$_.Name })
+$admins = @(Get-LocalGroupMember -SID 'S-1-5-32-544' | ForEach-Object { [string]$_.Name })
 Inv $T_PR 'Administrators group' @($admins | ForEach-Object { [pscustomobject]@{ Member = $_ } })
 
 # =====================================================================  TA0004 PRIVILEGE ESCALATION
@@ -1203,11 +1222,16 @@ foreach ($c in @(Get-ChildItem Cert:\CurrentUser\Root | Where-Object { -not $mac
 Inv $T_DE 'User-installed root certificates' $certRows
 
 $bcd = ''
-if ($isAdmin) { $bcd = (bcdedit /enum '{current}' 2>$null) -join "`n" }
+if ($isAdmin) {
+    $bcd = (bcdedit /enum '{current}' /v 2>$null) -join "`n"
+    # bcdedit prints Yes and No in the Windows language: read the values themselves
+    $bcdKey = "HKLM:\BCD00000000\Objects\$([regex]::Match($bcd, '\{[0-9A-Fa-f-]{36}\}').Value)\Elements"
+    $bcdOn = @{}; foreach ($k in @{ testsigning = '16000049'; nointegritychecks = '16000048'; recoveryenabled = '16000009' }.GetEnumerator()) { $v = Get-RegValue "$bcdKey\$($k.Value)" 'Element'; if ($null -ne $v) { $bcdOn[$k.Key] = [bool]@($v)[0] } }
+}
 if ($bcd) {
-    if ($bcd -match '(?im)^testsigning\s+Yes') { Flag 'High' $T_DE 'T1553.006 Code-signing policy off' 'testsigning' 'Windows will load unsigned kernel drivers.' 'bcdedit /set testsigning off (admin), then investigate why it was on.' }
-    if ($bcd -match '(?im)^nointegritychecks\s+Yes') { Flag 'High' $T_DE 'T1553.006 Code-signing policy off' 'nointegritychecks' 'Driver integrity checks disabled.' 'bcdedit /set nointegritychecks off' }
-    if ($bcd -match '(?im)^recoveryenabled\s+No') { Flag 'Medium' $T_IM 'T1490 Recovery disabled' 'recoveryenabled No' 'Windows recovery environment disabled - a ransomware pre-step.' 'bcdedit /set recoveryenabled yes' }
+    if ($bcdOn.testsigning) { Flag 'High' $T_DE 'T1553.006 Code-signing policy off' 'testsigning' 'Windows will load unsigned kernel drivers.' 'bcdedit /set testsigning off (admin), then investigate why it was on.' }
+    if ($bcdOn.nointegritychecks) { Flag 'High' $T_DE 'T1553.006 Code-signing policy off' 'nointegritychecks' 'Driver integrity checks disabled.' 'bcdedit /set nointegritychecks off' }
+    if ($bcdOn.recoveryenabled -eq $false) { Flag 'Medium' $T_IM 'T1490 Recovery disabled' 'recoveryenabled No' 'Windows recovery environment disabled - a ransomware pre-step.' 'bcdedit /set recoveryenabled yes' }
     if ($bcd -match '(?im)^bootstatuspolicy\s+IgnoreAllFailures') { Flag 'Medium' $T_IM 'T1490 Recovery disabled' 'bootstatuspolicy' 'Boot failures ignored - a ransomware pre-step.' 'bcdedit /deletevalue bootstatuspolicy' }
 }
 
@@ -1368,7 +1392,7 @@ foreach ($svcName in 'WinRM', 'RemoteRegistry', 'sshd', 'TermService') {
 }
 $shareRows = [System.Collections.Generic.List[object]]::new()
 foreach ($sh in @(Get-SmbShare | Where-Object { $_.Name -notmatch '^(ADMIN\$|IPC\$|[A-Z]\$|print\$)$' })) {
-    $everyone = @(Get-SmbShareAccess -Name $sh.Name | Where-Object { $_.AccountName -match '(?i)(Everyone|Guest|Anonymous|Authenticated Users)' -and [string]$_.AccessControlType -eq 'Allow' })
+    $everyone = @(Get-SmbShareAccess -Name $sh.Name | Where-Object { $(try { ([Security.Principal.NTAccount]$_.AccountName).Translate([Security.Principal.SecurityIdentifier]).Value } catch { '' }) -match '^S-1-(1-0|5-7|5-11|5-32-545|5-32-546|5-21-.*-501)$' -and [string]$_.AccessControlType -eq 'Allow' })
     $broad = ($everyone | ForEach-Object { "$($_.AccountName):$($_.AccessRight)" }) -join ', '
     $shareRows.Add([pscustomobject]@{ Share = $sh.Name; Path = $sh.Path; BroadAccess = $broad })
     $sev = 'Low'; if ($everyone.Count -gt 0) { $sev = 'Medium' }
@@ -1687,6 +1711,10 @@ if (-not $SkipEventLogs) {
         # fingerprint of the whole script, not of the shortened text in the report
         $sbRuns.Add([pscustomobject]@{ I = $sbRuns.Count; Text = $text; Fp = (Get-Fingerprint $text); Time = $sorted[0].Time; Pid = $sorted[0].Pid })
     }
+    foreach ($r in $sbRuns) {
+        $lf = $r.Text.Replace("`r`n", "`n").Trim(); if ($lf.Length -lt 40 -or $KnownGood.ContainsKey($r.Fp)) { continue }
+        foreach ($n in $OwnText.Keys) { if ($OwnText[$n].Contains($lf)) { $KnownGood[$r.Fp] = "an exact piece of this repo's own script ($n)"; break } }
+    }
     $byClaude = Get-ClaudeRun @($sbRuns | Where-Object { -not $KnownGood.ContainsKey($_.Fp) })
     foreach ($r in $sbRuns) {
         if ($byClaude.Contains($r.I)) {
@@ -1768,11 +1796,14 @@ function Get-FxPref([string]$Raw, [string]$Name) {
 }
 
 function Test-ChromiumApp([string]$App, [string]$BrowserKey, [string]$UserData, [string]$PolicyVendor, [string]$UpdateSvcRx) {
+    # a policy wins over the setting in the profile
+    $pol = "HKLM:\SOFTWARE\Policies\$PolicyVendor"; $polPw = Get-RegValue $pol 'PasswordManagerEnabled'; $polDl = Get-RegValue $pol 'PromptForDownloadLocation'
     foreach ($prof in @(Get-ChildItem -LiteralPath $UserData -Directory -Force | Where-Object { $_.Name -match '^(Default|Profile \d+)$' })) {
         $raw = Get-TextFile (Join-Path $prof.FullName 'Preferences')
         if (-not $raw) { continue }
         $p = $prof.Name
-        if ($raw -match '"safebrowsing"\s*:\s*\{[^{}]*"enabled"\s*:\s*false') {
+        if ($BrowserKey -eq 'Edge') { }   # Edge uses SmartScreen, checked below
+        elseif ($raw -match '"safebrowsing"\s*:\s*\{[^{}]*"enabled"\s*:\s*false') {
             AppCheck $App "Safe Browsing ($p)" 'Fail' 'Off' 'Settings > Privacy and security > Security > Enhanced protection.'
             Flag 'Medium' $T_IA 'T1189 Browser protection off' "$App ($p)" 'Safe Browsing is turned off.' 'Turn on Enhanced protection.'
         } elseif ($raw -match '"safebrowsing"\s*:\s*\{[^{}]*"enhanced"\s*:\s*true') {
@@ -1783,9 +1814,9 @@ function Test-ChromiumApp([string]$App, [string]$BrowserKey, [string]$UserData, 
             if ($raw -match '"smartscreen"\s*:\s*\{[^{}]*"pua_protection_enabled"\s*:\s*true') { AppCheck $App "Block unwanted apps ($p)" 'Pass' 'On' '' }
             else { AppCheck $App "Block unwanted apps ($p)" 'Warn' 'Off/unknown' 'Turn on "Block potentially unwanted apps".' }
         }
-        if ($raw -match '"credentials_enable_service"\s*:\s*false') { AppCheck $App "Password saving ($p)" 'Pass' 'Off' '' }
+        if ($polPw -eq 0 -or ($polPw -ne 1 -and $raw -match '"credentials_enable_service"\s*:\s*false')) { AppCheck $App "Password saving ($p)" 'Pass' 'Off' '' }
         else { AppCheck $App "Password saving ($p)" 'Warn' 'Browser offers to save passwords' 'Use a dedicated password manager, turn off "Offer to save passwords" and delete saved ones. Browser stores are the #1 infostealer target.' }
-        if ($raw -notmatch '"prompt_for_download"\s*:\s*true') { AppCheck $App "Ask where to save downloads ($p)" 'Warn' 'Downloads save automatically' 'Turn on "Ask where to save each file" so drive-by downloads need a deliberate click.' }
+        if ($polDl -ne 1 -and ($polDl -eq 0 -or $raw -notmatch '"prompt_for_download"\s*:\s*true')) { AppCheck $App "Ask where to save downloads ($p)" 'Warn' 'Downloads save automatically' 'Turn on "Ask where to save each file" so drive-by downloads need a deliberate click.' }
     }
     if ($PolicyVendor) {
         foreach ($hive in 'HKLM:', 'HKCU:') {
@@ -2342,6 +2373,12 @@ if (-not $SkipWinget) {
             $lines = @(Get-Content -LiteralPath $tmp -Encoding UTF8 | ForEach-Object { ($_ -split "`r")[-1] })
             $hi = -1
             for ($i = 0; $i -lt $lines.Count; $i++) { if ($lines[$i] -match 'Name\s+Id\s+Version\s+Available') { $hi = $i; break } }
+            if ($hi -lt 0) {   # another Windows language: the column names differ, so read each line from its end
+                for ($i = 0; $i -lt $lines.Count -and $lines[$i] -notmatch '^-{20,}\s*$'; $i++) { }
+                for ($i++; $i -lt $lines.Count; $i++) {
+                    if ($lines[$i] -match '^(.+?)\s+([\w+-]+(?:\.[\w+-]+)+)\s+((?:[<>] )?\S+)\s+(\d\S*)(?:\s+winget)?\s*$') { $WingetRows.Add([pscustomobject]@{ Name = $Matches[1]; Id = $Matches[2]; Installed = $Matches[3]; Available = $Matches[4] }) }
+                }
+            }
             if ($hi -ge 0) {
                 $h = $lines[$hi]
                 $b = $h.IndexOf('Name'); $iId = $h.IndexOf(' Id ') + 1; $iVer = $h.IndexOf('Version'); $iAv = $h.IndexOf('Available'); $iSrc = $h.IndexOf('Source')
@@ -2831,8 +2868,8 @@ $ps2 = Get-WindowsOptionalFeature -Online -FeatureName MicrosoftWindowsPowerShel
 if ($ps2) { $s = 'Pass'; if ([string]$ps2.State -eq 'Enabled') { $s = 'Fail' }; Check 'PowerShell 2.0 removed' $s "$($ps2.State)" 'Disable-WindowsOptionalFeature -Online -FeatureName MicrosoftWindowsPowerShellV2Root' 'T1059.001 (logging/AMSI bypass)' }
 $sbl = Get-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\PowerShell\ScriptBlockLogging' 'EnableScriptBlockLogging'
 $s = 'Warn'; if ($sbl -eq 1) { $s = 'Pass' }; Check 'PowerShell script-block logging' $s "EnableScriptBlockLogging=$sbl" 'Set HKLM\SOFTWARE\Policies\Microsoft\Windows\PowerShell\ScriptBlockLogging EnableScriptBlockLogging=1. Makes future investigations possible.' 'T1059.001 detection'
-$ap = (auditpol /get /subcategory:"Process Creation" 2>$null) -join ' '
-if ($ap) { $s = 'Warn'; if ($ap -match '(?i)Success') { $s = 'Pass' }; Check 'Process-creation auditing' $s (Get-ShortText $ap 120) 'auditpol /set /subcategory:"Process Creation" /success:enable  (and enable command-line logging policy). Better: install Sysmon.' 'detection' }
+$ap = (Get-AuditSettings)['0cce922b-69ae-11d9-bed3-505054503030']
+if ($null -ne $ap) { $s = 'Warn'; if ($ap -band 1) { $s = 'Pass' }; Check 'Process-creation auditing' $s ('Process Creation: ' + @('No Auditing', 'Success', 'Failure', 'Success and Failure')[$ap]) 'auditpol /set /subcategory:"{0CCE922B-69AE-11D9-BED3-505054503030}" /success:enable  (and enable command-line logging policy). Better: install Sysmon.' 'detection' }
 $sysmon = $services | Where-Object { $_.Name -match '^Sysmon(64)?$' }
 $s = 'Warn'; if ($sysmon) { $s = 'Pass' }; Check 'Sysmon installed' $s "$([bool]$sysmon)" 'Install Microsoft Sysmon with a community config (e.g. SwiftOnSecurity/olafhartong) for detailed process/network logs.' 'detection for all tactics'
 $ppl = Get-RegValue 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa' 'RunAsPPL'
@@ -2844,7 +2881,7 @@ if ($dg) {
     $run = @($dg.SecurityServicesRunning)
     $s = 'Warn'; if ($run -contains 2) { $s = 'Pass' }; Check 'Memory integrity (HVCI)' $s "SecurityServicesRunning=$($run -join ',')" 'Core isolation > Memory integrity: On.' 'T1068, T1014'
     # Credential Guard is licensed only on Enterprise/Education/Server, not Pro: don't warn where it can't be turned on
-    if ((Get-CimInstance Win32_OperatingSystem).Caption -match 'Enterprise|Server|(?<!Pro )Education') {
+    if ((Get-RegValue 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' 'EditionID') -match '^Enterprise|^Server|^Education') {
         $s = 'Warn'; if ($run -contains 1) { $s = 'Pass' }; Check 'Credential Guard' $s "SecurityServicesRunning=$($run -join ',')" 'Enable Credential Guard.' 'T1003.001, T1550.002'
     }
 }
@@ -3029,9 +3066,9 @@ function Compare-Baseline([string]$Top) {
         $tmp = Join-Path $env:TEMP "pss-secedit-$([guid]::NewGuid().ToString('N'))"
         try { secedit /export /cfg "$tmp.inf" /areas SECURITYPOLICY USER_RIGHTS /log "$tmp.log" /quiet | Out-Null; if (Test-Path -LiteralPath "$tmp.inf") { $sec = Read-Inf "$tmp.inf" } }
         finally { Remove-Item -LiteralPath "$tmp.inf", "$tmp.log" -Force -ErrorAction SilentlyContinue }
-        foreach ($r in @(auditpol /get /category:* /r 2>$null | Where-Object { $_ } | ConvertFrom-Csv)) { if ($r.'Subcategory GUID') { $auditNow[$r.'Subcategory GUID'.Trim('{}').ToLower()] = $r.'Inclusion Setting' } }
+        $a = Get-AuditSettings; foreach ($k in $a.Keys) { $auditNow[$k] = @('No Auditing', 'Success', 'Failure', 'Success and Failure')[$a[$k]] }
     }
-    $cgLicensed = (Get-CimInstance Win32_OperatingSystem).Caption -match 'Enterprise|Server|(?<!Pro )Education'
+    $cgLicensed = (Get-RegValue 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' 'EditionID') -match '^Enterprise|^Server|^Education'
     $rows = [System.Collections.Generic.List[object]]::new(); $skipped = @()
     $add = { param($Set, $Area, $Setting, $Want, $Now, [bool]$Ok)
         $res = if ($Ok) { 'Match' } elseif ($null -eq $Now) { 'Not set' } else { 'Differs' }
@@ -3533,7 +3570,9 @@ if ($exRows.Count) { $exRows | Export-Csv -LiteralPath $exCsvPath -NoTypeInforma
 $blCsvPath = Join-Path $OutDir "AttackSurface-$env:COMPUTERNAME-$stamp-baseline.csv"
 if ($BaselineRows.Count) { $BaselineRows | Export-Csv -LiteralPath $blCsvPath -NoTypeInformation -Encoding UTF8 }
 $hCsvPath = Join-Path $OutDir "AttackSurface-$env:COMPUTERNAME-$stamp-hardening.csv"
-$hSorted | Select-Object Priority, Status, Control, Current, Fix, Counters | Export-Csv -LiteralPath $hCsvPath -NoTypeInformation -Encoding UTF8
+$hSorted | Select-Object Priority, Status, Control, Current, Fix, Counters, Task | Export-Csv -LiteralPath $hCsvPath -NoTypeInformation -Encoding UTF8
+$upCsvPath = Join-Path $OutDir "AttackSurface-$env:COMPUTERNAME-$stamp-updates.csv"
+if ($WingetRows.Count) { $WingetRows | Select-Object Name, Id, Installed, Available | Export-Csv -LiteralPath $upCsvPath -NoTypeInformation -Encoding UTF8 }
 $todoCsvPath = Join-Path $OutDir "AttackSurface-$env:COMPUTERNAME-$stamp-todo.csv"
 $Todo | Select-Object Priority, Area, Task, Now, @{ n = 'How'; e = { $_.How -join ' | ' } } | Export-Csv -LiteralPath $todoCsvPath -NoTypeInformation -Encoding UTF8
 
@@ -3571,6 +3610,7 @@ Write-Stat '' $cveCsvPath
 if ($exRows.Count) { Write-Stat '' $exCsvPath }
 if ($BaselineRows.Count) { Write-Stat '' $blCsvPath }
 Write-Stat '' $hCsvPath
+if ($WingetRows.Count) { Write-Stat '' $upCsvPath }
 Write-Stat '' $todoCsvPath
 Write-Host ''
-Invoke-Item -LiteralPath $htmlPath
+if (-not $NoOpen) { Invoke-Item -LiteralPath $htmlPath }
