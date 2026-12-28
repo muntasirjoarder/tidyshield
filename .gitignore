@@ -13,3 +13,23 @@ baselines/
 # app build output and downloaded build tools
 app/.tools/
 app/build/
+
+# reports saved outside output/ (-OutDir), and old design pictures
+AttackSurface-*
+App-Hardening-Guide-*
+Manual-Fix-Runbook-*
+Beacon-*
+mockups/
+
+# signing certificates and keys
+*.pfx
+*.p12
+*.key
+
+# test browser, editors and Windows
+.playwright-mcp/
+.vs/
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
