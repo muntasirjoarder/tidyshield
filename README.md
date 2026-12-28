@@ -5,7 +5,8 @@ up startup. It explains everything in plain words and changes nothing until you 
 
 https://github.com/user-attachments/assets/dcff4533-8cdd-481f-a571-cb30ba1031b6
 
-<p align="center"><em>Press play for a 60-second demo with sound: run a scan, see the results, apply fixes, undo them, free up space and speed up startup.<br>
+<p align="center"><strong>Press play, then click the speaker icon to turn on the sound.</strong><br>
+<em>60-second demo: run a scan, see the results, apply fixes, undo them, free up space and speed up startup.<br>
 The results shown are made up, and real scans take a few minutes.</em></p>
 
 <p align="center">
