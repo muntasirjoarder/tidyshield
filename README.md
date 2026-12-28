@@ -96,20 +96,23 @@ a file is harmful, but don't ignore it: check the file first.
 
 ### 1. Check your download
 
-Open PowerShell from the Start menu and paste this:
+Open PowerShell from the Start menu and paste both lines, then press Enter:
 
 ```powershell
-(Get-FileHash "$HOME\Downloads\TidyShield-Setup-1.2.1.exe").Hash -eq '3c56cb3ba06abcb7b56e2dd1532ef064768c5c37cf314a437e3760b1a628a58f'
+$f = Get-ChildItem "$((New-Object -ComObject Shell.Application).NameSpace('shell:Downloads').Self.Path)\TidyShield-Setup-1.2.1*.exe"
+if (-not $f) { 'NOT FOUND in your Downloads folder' } else { $f | ForEach-Object { $_.Name + $(if ((Get-FileHash $_.FullName).Hash -eq '3c56cb3ba06abcb7b56e2dd1532ef064768c5c37cf314a437e3760b1a628a58f') { ': MATCHES' } else { ': DOES NOT MATCH' }) } }
 ```
 
-**True** means it is exactly the file published here. **False** means it isn't: delete it and don't run it. An error usually means the file is in another folder.
+- **MATCHES**: it is exactly the file published here.
+- **DOES NOT MATCH**: it isn't. Delete it, don't run it, and download it again from this page.
+- **NOT FOUND**: the file isn't in your Downloads folder, so nothing was checked. If you saved it somewhere else, move it to Downloads and try again.
 
 ### 2. Find your warning
 
 | What you see | What it means | What to do |
 |---|---|---|
 | **Edge:** "isn't commonly downloaded" | Few people have downloaded this file | In Downloads, point to the file, then select **... > Keep > Show more > Keep anyway**. Then do the check above. |
-| **Windows:** "Windows protected your PC" | The maker is not known to Windows | If the check said True, select **More info > Run anyway**. |
+| **Windows:** "Windows protected your PC" | The maker is not known to Windows | If the check said MATCHES, select **More info > Run anyway**. |
 | **Windows:** "Do you want to allow this app..." with an unknown publisher | It needs administrator rights and isn't signed | Select **Yes** if you started it yourself. |
 | **Smart App Control** blocked it | Windows 11 blocks unsigned apps in this mode | Don't turn Smart App Control off for this. Wait for a signed version. |
 | **Sophos:** "Malicious behavior prevented", *Lockdown*. The app closes when you start a scan | Sophos probably stopped the app from starting PowerShell, which every scan needs. Seen on one PC; we are looking into it | See below. |
