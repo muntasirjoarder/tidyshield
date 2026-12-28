@@ -9,6 +9,7 @@ up startup. It explains everything in plain words and changes nothing until you 
   <a href="#windows-or-your-antivirus-warns-you">Got a warning?</a> &nbsp;|&nbsp;
   <a href="#is-it-safe">Is it safe?</a> &nbsp;|&nbsp;
   <a href="#build-it-yourself">Build it yourself</a> &nbsp;|&nbsp;
+  <a href="#developers-help-wanted">Contribute</a> &nbsp;|&nbsp;
   <a href="https://github.com/muntasirjoarder/tidyshield/releases">All versions</a>
 </p>
 
@@ -25,6 +26,22 @@ up startup. It explains everything in plain words and changes nothing until you 
 | ![Fix screen: a button for each fix](docs/screens/fix.png) | ![Free space screen: what fills the drive and what is safe to clean](docs/screens/space.png) | ![Speed up screen: start times and apps that start with Windows](docs/screens/speed.png) |
 
 *The screens show made-up data.*
+
+## At a glance
+
+| | |
+|---|---|
+| **What it is** | A Windows desktop app that checks a PC's security, fixes weak settings, frees disk space and speeds up startup |
+| **Who it's for** | Anyone with a Windows PC, and whoever looks after the family's PCs. No technical knowledge needed |
+| **Price** | Free, with no paid version |
+| **License** | [MIT](LICENSE), open source |
+| **Works on** | 64-bit Windows 10 (1809 or later) and Windows 11. Not on Mac, Linux or phones |
+| **Language** | The app is in English. It is made to work on Windows in any language |
+| **Latest version** | 1.2.1 ([all versions](https://github.com/muntasirjoarder/tidyshield/releases)) |
+| **Needs** | Administrator rights. No account. Internet only for updates and the optional online look-up |
+| **Signed** | Not yet, so [Windows warns you](#windows-or-your-antivirus-warns-you) |
+| **Replaces antivirus** | No. Keep yours on |
+| **Built with** | C#, PowerShell, HTML and JavaScript |
 
 ## Is it safe?
 
@@ -48,6 +65,10 @@ flowchart TD
     G --> H([Listed in History,<br>with Undo where possible])
     B -. Only if you turn on<br>the online look-up .-> I[(Public lists of<br>security flaws)]
 ```
+
+**The same in words:** you click Scan. TidyShield reads your settings, security logs and list of apps, and saves a report on your PC. If you do
+nothing, nothing changes. If you click a setting fix, it saves your current settings, makes that one change, checks that it worked and lists it in
+History, with Undo where possible.
 
 | You may wonder | Answer |
 |---|---|
@@ -124,7 +145,28 @@ Would you rather not trust a ready-made file? Read the code and make your own. Y
 The first command in step 2 lets scripts run in that window only. Your file will have a different hash from ours, because each build
 stores its own date and time. It isn't signed either, so your antivirus may still warn you.
 
-To change the code or run the tests, see [CONTRIBUTING.md](CONTRIBUTING.md).
+## Developers: help wanted
+
+TidyShield is made by one person and has been tried on only a few PCs. Your help makes it safer for everyone, and small contributions count.
+
+| Help with | What to do | Skills |
+|---|---|---|
+| **Testing** | Try it on Windows 10, Windows Home or Windows in another language, and tell us what went wrong | None |
+| **Antivirus warnings** | Tell us which antivirus warned you, with its exact words | None |
+| **False alarms** | Tell us what was flagged and why it's harmless | None |
+| **Security review** | Read the code that runs as administrator and look for ways to misuse it | PowerShell, C# |
+| **New checks and fixes** | Add one that works on any PC and can be undone | PowerShell |
+| **Screens** | Make them clearer, or easier to use with a keyboard or screen reader | HTML, CSS, JavaScript |
+
+**To report something,** [open an issue](https://github.com/muntasirjoarder/tidyshield/issues). Don't attach reports or logs: they list your PC's weak points.
+
+**To change the code:**
+
+1. Fork this repository and make a branch.
+2. Make your change, build with `.\app\build.ps1`, then run `.\app\Test-Engine.ps1` in PowerShell as administrator. It must end with "All passed".
+3. Open a pull request that says what changed and how you tested it. `main` changes only through pull requests.
+
+[CONTRIBUTING.md](CONTRIBUTING.md) shows where everything is and the rules that keep users safe. For a big change, open an issue first so that we can agree on it.
 
 ## Use it without the app
 
@@ -134,8 +176,6 @@ The app is built on PowerShell tools that you can also use without it:
   below walks you through it. Reports are read-only. The fix scripts change nothing until you name exactly what to change.
 - **With [Claude Code](https://claude.com/claude-code)**: two skills in `.claude/skills` let Claude run the
   reports and explain them in plain words. After you approve each list of changes, Claude applies the fixes.
-
-Want to help? See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## What's in here
 
