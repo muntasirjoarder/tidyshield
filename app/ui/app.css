@@ -185,9 +185,6 @@ dialog h2{padding-right:32px}
   .trend,.trend-d{gap:8px}
   .trend li,.trend-d li{width:auto;flex:1;min-width:0}
   .drives{flex-wrap:wrap}
-  .row{grid-template-columns:22px 1fr auto}
-  .row.nocheck{grid-template-columns:1fr auto}
-  .row .num{grid-column:-2}
   .boot li{grid-template-columns:1fr 62px 88px}
   .boot .lane{grid-row:2;grid-column:1/-1}
   .boot .axis{display:none}
