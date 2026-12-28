@@ -269,15 +269,22 @@ const V = {
       nvdSection() +
       sec('Making changes', sw('ask', 'Ask before every single change', 'When off, only bigger or permanent changes ask first.'), line('Back up settings before a fix', 'This can’t be turned off. It lets you undo setting changes.', '<span class="st good">✓ Always on</span>')) +
       sec('Free space', other.length ? pick('to', 'Move big items to', 'Only other drives in this PC are listed.', other.map(d => [d.id, `${d.id} ${d.label}`.trim()])) : '', pick('low', 'Warn me when the Windows drive is nearly full', 'Checked after each automatic scan.', [['10','Below 10%'],['15','Below 15%'],['20','Below 20%'],['0','Never']])) +
-      sec('History', pick('keep', 'Keep history for', 'Older entries and their reports are deleted after a scan.', [['90','3 months'],['365','1 year'],['0','Always']]), line('Clear history', 'Your fixes stay in place.', `<button class="btn" data-do="clear" ${idle() && st.hist.length ? '' : 'disabled'}>Clear</button>`)) +
-      sec('About', line(`TidyShield ${e(info.version)}`, 'Going online: updates check Microsoft’s app list (winget), and the flaw check only runs if you turn it on. This product uses the NVD API but is not endorsed or certified by the NVD.', '<span></span>')) + '</div>']; }
+      sec('History', pick('keep', 'Keep history for', 'Older entries and their reports are deleted after a scan.', [['90','3 months'],['365','1 year'],['0','Always']]), line('Clear history', 'Your fixes stay in place.', `<button class="btn" data-do="clear" ${idle() && st.hist.length ? '' : 'disabled'}>Clear</button>`)) + '</div>']; },
+
+  about(){
+    const link = (n, w, k, b) => `<li class="row nocheck"><div><b>${n}</b><small>${w}</small></div><span></span><button class="btn" data-do="openset" data-id="${k}">${b}</button></li>`, text = (n, w) => `<li class="row nocheck"><div><b>${n}</b><small>${w}</small></div></li>`;
+    return ['About TidyShield', `Version ${e(info.version)}. Free and open source, made by Muntasir Joarder.`, '', `<div class="set">
+      <section><h2>What it does</h2><p class="hint">Checks this PC for signs of a break-in, fixes weak settings, frees up space and speeds up startup. It changes nothing until you say so. It does not replace your antivirus.</p></section>
+      <section><h2>Your privacy</h2><ul class="rows">${text('Everything stays on this PC', 'Your reports, history and backups are in C:\\ProgramData\\TidyShield. TidyShield has no account, no ads and no tracking.')}${text('When it goes online', 'To look for app and Windows updates. If you turn on the online look-up, it also sends your app names and versions to nvd.nist.gov and first.org.')}</ul></section>
+      <section><h2>Help and updates</h2><ul class="rows">${link('New versions', 'TidyShield does not update itself. Compare your version with the newest one.', 'releases', 'See versions')}${link('Report a problem', 'Opens a public page on GitHub. Don’t post your reports there: they list your PC’s weak points.', 'issues', 'Report')}${link('Source code', 'See how it works, or help improve it.', 'source', 'Open GitHub')}</ul></section>
+      <section><h2>Legal</h2><ul class="rows">${text('MIT license', 'Free to use, change and share. It comes without any warranty.')}${text('Made with', 'Microsoft Edge WebView2 and Inno Setup. This product uses the NVD API but is not endorsed or certified by the NVD.')}</ul></section></div>`]; }
 };
 const dayLow = t => { const d = day(t); return d === 'Today' || d === 'Yesterday' ? d.toLowerCase() : d; };
-const NAV = {scan:'Scan', fix:'Fix', space:'Free space', speed:'Speed up', history:'History', settings:'Settings'};
+const NAV = {scan:'Scan', fix:'Fix', space:'Free space', speed:'Speed up', history:'History', settings:'Settings', about:'About'};
 const ICON = {
   scan:'<path d="M12 3l7 3v5c0 5-3 8-7 10-4-2-7-5-7-10V6z"/><path d="M9 12l2 2 4-4"/>', fix:'<path d="M13.500 6.500a4 4 0 0 1 5-1l-3 3 1 2 2 .5 2-2a4.500 4.500 0 0 1-6.500 4.500L7 20.500a2.100 2.100 0 0 1-3-3l7-7a4 4 0 0 1 2.500-4z"/>',
   space:'<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 14h18M7 16.500h5"/>', speed:'<path d="M4 18a9 9 0 1 1 16 0"/><path d="M12 14l4-5"/>',
-  history:'<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.500 2"/>', settings:'<path d="M4 7h9M19 7h1M4 17h1M11 17h9"/><circle cx="16" cy="7" r="2.500"/><circle cx="8" cy="17" r="2.500"/>'};
+  history:'<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.500 2"/>', settings:'<path d="M4 7h9M19 7h1M4 17h1M11 17h9"/><circle cx="16" cy="7" r="2.500"/><circle cx="8" cy="17" r="2.500"/>', about:'<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 7.500v.1"/>'};
 
 /* ---------- render */
 function render(){
