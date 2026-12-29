@@ -22,7 +22,7 @@ let last = Promise.resolve();   // TidyShield.exe takes one engine command at a 
 const engine = (name, args, on) => last = last.then(() => host.call('engine', {name, args}, on));
 
 /* ---------- state. st is saved; the rest lives until the app closes */
-const SETTINGS = {online:false, tell:true, ask:false, to:'', low:'15', keep:'365'};
+const SETTINGS = {online:false, tell:true, ask:false, share:true, to:'', low:'15', keep:'365'};
 let st, scan, space, speed, info = {}, items = [], view = 'scan', area, drive, task = null, queue = [], cur = null, total = 0, doneN = 0;
 let sel = null, filt = 'all', open = false, stopNote = '', backedUp = false, closing = false, unsel = new Set(), picks = new Set(), errs = {}, sessionLog = [];
 
@@ -269,13 +269,14 @@ const V = {
       nvdSection() +
       sec('Making changes', sw('ask', 'Ask before every single change', 'When off, only bigger or permanent changes ask first.'), line('Back up settings before a fix', 'This can’t be turned off. It lets you undo setting changes.', '<span class="st good">✓ Always on</span>')) +
       sec('Free space', other.length ? pick('to', 'Move big items to', 'Only other drives in this PC are listed.', other.map(d => [d.id, `${d.id} ${d.label}`.trim()])) : '', pick('low', 'Warn me when the Windows drive is nearly full', 'Checked after each automatic scan.', [['10','Below 10%'],['15','Below 15%'],['20','Below 20%'],['0','Never']])) +
+      sec('Sharing', sw('share', 'Show Share buttons', 'TidyShield never posts anything by itself.')) +
       sec('History', pick('keep', 'Keep history for', 'Older entries and their reports are deleted after a scan.', [['90','3 months'],['365','1 year'],['0','Always']]), line('Clear history', 'Your fixes stay in place.', `<button class="btn" data-do="clear" ${idle() && st.hist.length ? '' : 'disabled'}>Clear</button>`)) + '</div>']; },
 
   about(){
     const link = (n, w, k, b) => `<li class="row nocheck"><div><b>${n}</b><small>${w}</small></div><span></span><button class="btn" data-do="openset" data-id="${k}">${b}</button></li>`, text = (n, w) => `<li class="row nocheck"><div><b>${n}</b><small>${w}</small></div></li>`;
-    return ['About TidyShield', `Version ${e(info.version)}. Free and open source, made by Muntasir Joarder.`, '', `<div class="set">
+    return ['About TidyShield', `Version ${e(info.version)}. Free and open source, made by Muntasir Joarder.`, `<button class="ghost shr" data-do="openset" data-id="source">${STAR}Star on GitHub</button>`, `<div class="set">
       <section><h2>What it does</h2><p class="hint">Checks this PC for signs of a break-in, fixes weak settings, frees up space and speeds up startup. It changes nothing until you say so. It does not replace your antivirus.</p></section>
-      <section><h2>Your privacy</h2><ul class="rows">${text('Everything stays on this PC', 'Your reports, history and backups are in C:\\ProgramData\\TidyShield. TidyShield has no account, no ads and no tracking.')}${text('When it goes online', 'To look for app and Windows updates. If you turn on the online look-up, it also sends your app names and versions to nvd.nist.gov and first.org.')}</ul></section>
+      <section><h2>Your privacy</h2><ul class="rows">${text('Everything stays on this PC', 'Your reports, history and backups are in C:\\ProgramData\\TidyShield. TidyShield has no account, no ads and no tracking.')}${text('When it goes online', 'To look for app and Windows updates. If you turn on the online look-up, it also sends your app names and versions to nvd.nist.gov and first.org. If you share a result, your browser opens the website you pick with the text you see.')}</ul></section>
       <section><h2>Help and updates</h2><ul class="rows">${link('New versions', 'TidyShield does not update itself. Compare your version with the newest one.', 'releases', 'See versions')}${link('Report a problem', 'Opens a public page on GitHub. Don’t post your reports there: they list your PC’s weak points.', 'issues', 'Report')}${link('Source code', 'See how it works, or help improve it.', 'source', 'Open GitHub')}</ul></section>
       <section><h2>Legal</h2><ul class="rows">${text('MIT license', 'Free to use, change and share. It comes without any warranty.')}${text('Made with', 'Microsoft Edge WebView2 and Inno Setup. This product uses the NVD API but is not endorsed or certified by the NVD.')}</ul></section></div>`]; }
 };
@@ -292,7 +293,7 @@ function render(){
   const badge = {scan:al ? '!' : '', fix:fixes().filter(needs).length || '', space:gb >= .1 ? gb + ' GB' : '', speed:rec ? `${rec} app${rec > 1 ? 's' : ''}` : ''};
   $('nav').innerHTML = Object.keys(NAV).map(k => `<button data-do="go" data-id="${k}" ${k === view ? 'aria-current="page"' : ''}><svg viewBox="0 0 24 24" aria-hidden="true">${ICON[k]}</svg>${NAV[k]}<span class="n">${badge[k] || ''}</span></button>`).join('');
   $('win').classList.toggle('alarm', al && task?.what !== 'scan' && view === 'scan');
-  const [h, s, a, b] = V[view](); $('band').innerHTML = `<div><h1>${h}</h1><p>${s}</p></div><div class="acts">${a}</div>`; $('sheet').innerHTML = b; strip();
+  const [h, s, a, b] = V[view](); $('band').innerHTML = `<div><h1>${h}</h1><p>${s}</p></div><div class="acts">${a}</div>`; $('sheet').innerHTML = b; shareButton(); strip();
   if (f.do && !$('dlg').open) ([...document.querySelectorAll('#win [data-do]')].find(x => x.dataset.do === f.do && x.dataset.id === f.id) || $('sheet')).focus({preventScroll:true});
 }
 function paint(){ document.querySelectorAll('[data-prog]').forEach(x => x.style.width = task.p + '%'); }
@@ -341,6 +342,47 @@ function exportText(){
   st.hist.forEach(h => { o.push(`${new Date(h.t).toLocaleString('en-AU')}  ${NAV[h.sec]}`); if (h.sec === 'scan') o.push(h.stopped ? '  Stopped' : `  ${h.found} to do${h.alarm ? '. Signs of a break-in: ' + h.alarm.join('; ') : ''}`, ...(h.fresh || []).map(x => `  new: ${x}`), ...(h.gone || []).map(x => `  solved: ${x}`)); else o.push(...h.items.map(x => `  ${x.name}: ${x.r}${x.why ? ` (${x.why})` : ''}`)); });
   return o.join('\r\n'); }
 
+/* ---------- sharing: only results the app confirmed, only totals, and only when someone presses the button */
+const LINK = 'https://github.com/muntasirjoarder/tidyshield', openedAt = new Date().toISOString(), whole = n => n >= 10 ? Math.floor(n) : n;
+function shareable(v){
+  if (!st.set.share || !idle() || scan && alarmOn() && v !== 'about') return null;
+  if (v === 'about') return {button:'Tell a friend', kind:'fix', count:22, big:'Tidy up', line:'and check your Windows PC in plain English', text:'I use this free app to check my Windows PC, clean it up and speed up startup. It explains everything in plain English. Windows 10 and 11 only. It’s new, so Windows may warn you. The page explains why.'};
+  const good = (sec, all) => st.hist.filter(h => h.sec === sec && h.items && (all || h.t > openedAt)).flatMap(h => h.items).filter(x => x.ok && x.id);
+  const gbOf = all => sum(good('space', all).filter(x => !x.r.startsWith('Moved'))), count = l => new Set(l.map(x => x.id)).size;   // a moved file still fills this PC
+  if (v === 'space') { const n = whole(gbOf()); return n < 1 ? null : {button:`Share ${n} GB freed`, kind:'space', big:`${n} GB`, line:'freed on my Windows PC', text:`Just got ${n} GB back on my Windows PC with TidyShield. It’s free, with no ads and no account.`}; }
+  if (v === 'fix') { const n = count(good('fix').filter(x => !x.id.includes(':')));   // app updates, uninstalls and steps done by hand are not security issues the app fixed
+    return n < 3 ? null : {button:`Share ${n} fixes`, kind:'fix', count:n, big:`${n}`, line:'security issues fixed on my Windows PC', text:`I just fixed ${n} security issues on my Windows PC with TidyShield. It explains each one in plain English, and it’s free.`}; }
+  if (v === 'speed') { const n = by(i => i.kind === 'boot' && isDone(i) && st.done[i.id]?.off && st.done[i.id].t > openedAt).length;
+    return n < 3 ? null : {button:'Share this', kind:'speed', big:`${n} apps`, line:'stopped from opening when my Windows PC starts', text:`I stopped ${n} apps from opening every time my Windows PC starts. TidyShield showed me which ones. Free and open source.`}; }
+  if (v === 'history') { const gb = whole(gbOf(true)), n = count(good('fix', true).filter(x => !x.id.startsWith('manual:'))), G = gb >= 1, N = n >= 3; if (!G && !N) return null;
+    return {button:'Share my total', kind:G ? 'space' : 'fix', count:n, big:G ? `${gb} GB` : `${n} things`, line:`${G ? N ? `freed and ${n} things fixed` : 'freed' : 'fixed'} on my Windows PC`, text:`So far TidyShield has ${[N && `fixed ${n} things`, G && `freed ${gb} GB`].filter(Boolean).join(' and ')} on my Windows PC. Free and open source.`}; }
+  return null; }
+const STAR = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5l2.600 5.300 5.900.900-4.300 4.100 1 5.800-5.200-2.700-5.200 2.700 1-5.800-4.300-4.100 5.900-.900z"/></svg>';   // opens the project page: only the person, signed in there, can give the star
+const SHARE_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V4M8 8l4-4 4 4M5 13v6h14v-6"/></svg>';
+function shareButton(){ const p = shareable(view); if (!p) return;
+  const acts = document.querySelector('#band .acts'), main = acts.querySelector('.big'), b = document.createElement('button');
+  b.className = `${main && !main.disabled ? 'ghost' : 'big'} shr`; b.dataset.do = 'share'; b.dataset.id = view; b.innerHTML = SHARE_ICON + e(p.button);
+  if (!main) acts.prepend(b); else if (main.disabled) main.replaceWith(b); else acts.append(b); }
+function drawCard(p){ const c = $('pic').getContext('2d'), H = 'Bahnschrift, "Segoe UI", sans-serif', B = '"Segoe UI", sans-serif';
+  const text = (t, x, y, color, font) => { c.fillStyle = color; c.font = font; c.fillText(t, x, y); }, bar = (x, y, w, h, color) => { c.fillStyle = color; c.fillRect(x, y, w, h); };
+  bar(0, 0, 1080, 1080, '#0d4451'); text('TidyShield', 80, 130, '#fff', `600 50px ${H}`);
+  if (p.kind === 'space') [[80, 324, '#257de0'], [410, 144, '#f47230'], [560, 84, '#00b894'], [650, 344, '#ffcf4a']].forEach(s => bar(s[0], 230, s[1], 96, s[2]));
+  else if (p.kind === 'speed') [240, 640, 420].forEach((w, i) => bar(80, 220 + i * 42, w, 28, i ? '#2b6472' : '#ffcf4a'));
+  else for (let i = 0; i < Math.min(p.count, 22); i++) { const x = 80 + i % 11 * 84, y = 215 + Math.floor(i / 11) * 84; c.fillStyle = '#d3e9dc'; c.beginPath(); c.roundRect(x, y, 70, 70, 12); c.fill();
+    c.strokeStyle = '#14733f'; c.lineWidth = 8; c.lineCap = 'round'; c.beginPath(); c.moveTo(x + 20, y + 37); c.lineTo(x + 31, y + 48); c.lineTo(x + 51, y + 24); c.stroke(); }
+  let size = 250; do c.font = `400 ${size}px ${H}`; while (c.measureText(p.big).width > 920 && (size -= 10)); text(p.big, 72, 610, '#ffcf4a', c.font);
+  c.font = `400 58px ${B}`; const lines = ['']; p.line.split(' ').forEach(w => { const t = `${lines.at(-1)} ${w}`.trim(); if (c.measureText(t).width > 920) lines.push(w); else lines[lines.length - 1] = t; });
+  lines.forEach((l, i) => text(l, 80, 742 + i * 74, '#fff', `400 58px ${B}`));
+  bar(0, 880, 1080, 200, '#083641'); text('Free and open source. Windows 10 and 11.', 80, 960, '#fff', `600 38px ${B}`); text(LINK.slice(8), 80, 1018, '#c3d9dd', `400 36px ${B}`); }
+const SITES = {whatsapp:'WhatsApp', facebook:'Facebook', x:'X', reddit:'Reddit'};
+function share(v){ const p = shareable(v); if (!p) return;
+  dialog(`<h2 id="dlgh">${v === 'about' ? 'Tell a friend' : 'Share your result'}</h2><button class="x" data-do="close">Close</button><div class="share"><div><canvas id="pic" width="1080" height="1080" role="img" aria-label="${e(`Picture to share: ${p.big} ${p.line}`)}"></canvas><p class="hint">Websites only get the text. To add this picture, save it and attach it to your post.</p></div>
+    <div><label for="post">Your post</label><textarea id="post" maxlength="500">${e(p.text)}\n${LINK}</textarea>
+    <h3>Post it on</h3><div class="to">${Object.keys(SITES).map(k => `<button class="btn" data-do="shareto" data-id="${k}">${SITES[k]}</button>`).join('')}</div>
+    <h3>Or use it anywhere, like Instagram or TikTok</h3><div class="to"><button class="btn" data-do="copypost">Copy text</button><button class="btn" data-do="savepic">Save picture</button></div>
+    <p id="said" class="said" role="status"></p></div></div><p class="passed">Only what you see here is shared, and nothing is posted until you press Post on the website. Your PC’s name, your apps and anything still to fix are left out.</p><div class="dact"><button class="btn quiet shr" data-do="openset" data-id="source">${STAR}Star on GitHub</button></div>`, true); drawCard(p); }
+async function shareVia(cmd, args, done){ const r = await host.call(cmd, args), s = $('said'); if (!s) return; s.className = `said ${r.ok ? 'good' : 'bad'}`; s.textContent = r.ok ? done : r.text; }
+
 /* ---------- clicks */
 function show(v){ view = v; render(); $('sheet').scrollTop = 0; if ((v === 'space' && !space || v === 'speed' && !speed) && idle()) measure(v); }
 const ACT = {
@@ -378,6 +420,9 @@ const ACT = {
   pw:() => { st.alarm.pw = !st.alarm.pw; save(); render(); },
   deep:() => ask('Restart and run a deep virus scan?', [], 'Save your work first. The PC restarts, scans for about 15 minutes, then opens Windows again.', 'Restart and scan', () => single('Starting the deep scan', 'DeepScan', {}, () => { st.alarm.deep = true; did('Deep virus scan started'); })),
   clear:() => ask('Clear all history?', [], 'The list and its reports are deleted, and past changes can no longer be undone from here. Your fixes stay in place.', 'Clear history', async () => { st.hist = []; sessionLog = []; save(); render(); const r = await engine('Prune', {days:0}); if (!r.ok) tell('The reports could not be deleted', r.text); }),
+  share, shareto:k => $('post').value.trim() ? shareVia('share', {site:k, text:$('post').value}, k === 'facebook' ? 'Facebook opens with the link. Your text is copied, so press Ctrl+V there to paste it.' : `${SITES[k]} opens in your browser with your text and link.`) : $('post').focus(),
+  copypost:() => $('post').value.trim() ? shareVia('copy', {text:$('post').value}, 'Text copied. Paste it into your post.') : $('post').focus(),
+  savepic:() => shareVia('savePicture', {png:$('pic').toDataURL('image/png').split(',')[1]}, 'Picture saved.'),
   close:() => $('dlg').close(), yes:() => { const f = onYes; onYes = null; $('dlg').close(); if (f) f(); },
 };
 document.addEventListener('click', ev => { const b = ev.target.closest('[data-do]'); if (b && !b.disabled) ACT[b.dataset.do]?.(b.dataset.id, b); });
