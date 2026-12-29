@@ -45,7 +45,8 @@ foreach ($b in $all) {
     $f0 = & $sysFree
     try {
         $t = Get-Tool $b
-        if ($t) { & $t.Source @($b.Clean) 2>&1 | Out-Null; if ($LASTEXITCODE) { throw "$($b.Tool) exited $LASTEXITCODE" } }
+        # no 2>&1: with 'Stop', 5.1 would turn the tool's harmless warnings into a failure
+        if ($t) { & $t.Source @($b.Clean) | Out-Null; if ($LASTEXITCODE) { throw "$($b.Tool) exited $LASTEXITCODE" } }
         elseif ($b.Cmd) { & $b.Cmd }
         else { foreach ($p in $b.Paths) { Clear-Path $p $b.Age $b.Exclude } }
         # measured where the item lives; ComponentStore has no folder to measure, so the drive's free space is used

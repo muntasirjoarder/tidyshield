@@ -51,11 +51,11 @@ foreach ($t in @(Get-CimInstance -Namespace root\wmi -ClassName MSAcpi_ThermalZo
 }
 $smi = Get-Command nvidia-smi -ErrorAction SilentlyContinue
 if ($smi) {
-    foreach ($g in & $smi.Source --query-gpu=name,temperature.gpu,fan.speed,utilization.gpu,power.draw,power.limit --format=csv,noheader,nounits 2>$null) {
+    foreach ($g in & $smi.Source --query-gpu=name,temperature.gpu,fan.speed,utilization.gpu,power.draw,power.limit --format=csv,noheader,nounits) {
         $v = $g -split ',\s*'
         $heat.Add([pscustomobject]@{ Check = "GPU $($v[0])"; Result = "$($v[1]) C, fan $($v[2])%, load $($v[3])%, power $($v[4]) of $($v[5]) W"; Meaning = 'over ~83 C under load = poor cooling or dust' })
     }
-    $why = @(& $smi.Source -q -d PERFORMANCE 2>$null | Where-Object { $_ -match '^\s+(.+?)\s+:\s+Active\s*$' } | ForEach-Object { $Matches[1].Trim() } | Where-Object { $_ -notmatch '^Idle$' })
+    $why = @(& $smi.Source -q -d PERFORMANCE | Where-Object { $_ -match '^\s+(.+?)\s+:\s+Active\s*$' } | ForEach-Object { $Matches[1].Trim() } | Where-Object { $_ -notmatch '^Idle$' })
     $heat.Add([pscustomobject]@{ Check = 'GPU slowed by'; Result = $(if ($why) { $why -join ', ' } else { 'nothing now' }); Meaning = 'Thermal or HW Slowdown = heat' })
 }
 if ($admin) {
