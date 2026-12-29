@@ -39,6 +39,17 @@ try {
     Test-That 'undo puts back a value and removes a new one' ($r.ok -and $v.A -eq 7 -and $null -eq $v.B) $r
     $r = Invoke-Engine Undo @{ id = 'ScriptHostOff' }; Test-That 'undo works once' (-not $r.ok) $r
 
+    # a fresh PC lacks some of the registry keys the backup saves; the app calls it with 'Stop' and *>&1, as here
+    New-Item "$reg\Here" -Force | Out-Null; $k = 'HKCU\Software\TidyShieldTest'; $bs = Join-Path (Split-Path $Engine -Parent) '..\.claude\skills\pc-security-scan\scripts\Backup-State.ps1'
+    $o = try { @(& $bs -NoRestorePoint -OutDir $dir -Keys "$k\Missing", "$k\Here" -AclPaths "$dir\tmp" *>&1 | ForEach-Object { "$_" }) } catch { "$_" }
+    Test-That 'backup: skips missing keys and saves the rest' ((Test-Path "$($o[-1])\*TidyShieldTest_Here.reg") -and (Test-Path "$($o[-1])\firewall.wfw") -and (Test-Path "$($o[-1])\auditpol.csv") -and (Test-Path "$($o[-1])\acl-*") -and -not (Test-Path "$($o[-1])\*Missing.reg")) $o
+
+    # a developer tool that prints a warning but works (a stand-in, with a scratch cache folder)
+    New-Item -ItemType Directory "$dir\bin", "$dir\local\pip\Cache" -Force | Out-Null; [IO.File]::WriteAllText("$dir\bin\pip.cmd", "@echo ran>`"$dir\bin\ran.txt`"`r`n@echo WARNING: harmless 1>&2`r`n@exit /b 0")
+    $path = $env:PATH; $la = $env:LOCALAPPDATA; $env:PATH = "$dir\bin;$path"; $env:LOCALAPPDATA = "$dir\local"
+    try { $r = Invoke-Engine Clean @{ id = 'space:pip' } } finally { $env:PATH = $path; $env:LOCALAPPDATA = $la }
+    Test-That 'clean: a warning from the tool is not a failure' ($r.ok -and (Test-Path "$dir\bin\ran.txt")) $r
+
     # the engine's own functions, on scratch settings: everything above its commands
     $src = [IO.File]::ReadAllText($Engine); $src = $src.Substring(0, $src.IndexOf('# ===================================================================== commands')).Replace('$PSScriptRoot', "'$(Split-Path $Engine -Parent)'")
     . ([scriptblock]::Create($src)) -Cmd x -DataDir $data; . (Join-Path (Split-Path $Engine -Parent) 'SecondLook.ps1')

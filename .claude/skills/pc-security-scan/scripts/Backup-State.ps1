@@ -6,7 +6,14 @@
 #>
 [CmdletBinding()]
 # 10 GB: a 4 GB cap was overflowed by multi-GB installs (VS Build Tools) and Windows deleted the restore point (volsnap event 36)
-param([string[]]$AclPaths = @(), [string]$OutDir, [uint64]$ShadowMaxBytes = 10GB)
+param([string[]]$AclPaths = @(), [string]$OutDir, [uint64]$ShadowMaxBytes = 10GB, [switch]$NoRestorePoint,
+      [string[]]$Keys = @('HKLM\SOFTWARE\Policies\Microsoft\Windows NT\DNSClient',
+                          'HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer',
+                          'HKLM\SOFTWARE\Policies\Microsoft\Windows\PowerShell',
+                          'HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System',
+                          'HKLM\SYSTEM\CurrentControlSet\Control\Terminal Server',
+                          'HKLM\SOFTWARE\Microsoft\Windows Script Host\Settings',
+                          'HKLM\SOFTWARE\WOW6432Node\Microsoft\Windows Script Host\Settings'))
 if (-not $OutDir) { $OutDir = Join-Path $PSScriptRoot '..\..\..\..\output' }
 $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 if (-not $isAdmin) { throw 'Run elevated (VS Code "Run as administrator").' }
@@ -15,7 +22,7 @@ $bk = Join-Path (Resolve-Path $OutDir).Path "backup-$(Get-Date -Format 'yyyy-MM-
 New-Item -ItemType Directory -Path $bk -Force | Out-Null
 
 # 1. restore point: the one rollback that covers registry and system files
-try {   # off by policy, or not part of this Windows: the exports below are still made
+if (-not $NoRestorePoint) { try {   # off by policy, or not part of this Windows: the exports below are still made
     Enable-ComputerRestore -Drive "$env:SystemDrive\"
     # cap shadow storage through CIM, not vssadmin.exe (the scan flags vssadmin runs in Prefetch)
     $vol = Get-CimInstance Win32_Volume -Filter "DriveLetter='$env:SystemDrive'"
@@ -28,20 +35,17 @@ try {   # off by policy, or not part of this Windows: the exports below are stil
     if (@(Get-ComputerRestorePoint).Count -gt $beforeRp) { "restore point: #$($rp.SequenceNumber) created" }
     elseif ($rp) { "restore point: none created (24 h limit); latest is #$($rp.SequenceNumber) from $($rp.ConvertToDateTime($rp.CreationTime))" }
     else { Write-Warning 'No restore point exists - System Protection may be off by policy.' }
-} catch { Write-Warning "No restore point: $($_.Exception.Message)" }
+} catch { Write-Warning "No restore point: $($_.Exception.Message)" } }
 
 # 2. policies and settings
+$ErrorActionPreference = 'Continue'   # 5.1 turns a native program's messages into errors, and a caller's 'Stop' would end the backup there
 netsh advfirewall export "$bk\firewall.wfw" | Out-Null
 auditpol /backup /file:"$bk\auditpol.csv" | Out-Null
 Get-SmbServerConfiguration | Select-Object RequireSecuritySignature, EnableSecuritySignature | Out-File "$bk\smb.txt"
-foreach ($k in 'HKLM\SOFTWARE\Policies\Microsoft\Windows NT\DNSClient',
-               'HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer',
-               'HKLM\SOFTWARE\Policies\Microsoft\Windows\PowerShell',
-               'HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System',
-               'HKLM\SYSTEM\CurrentControlSet\Control\Terminal Server',
-               'HKLM\SOFTWARE\Microsoft\Windows Script Host\Settings',
-               'HKLM\SOFTWARE\WOW6432Node\Microsoft\Windows Script Host\Settings') {
-    reg export $k ("$bk\" + ($k -replace '[\\ ]', '_') + '.reg') /y 2>$null | Out-Null   # a missing key just has nothing to save
+foreach ($k in $Keys) {
+    if (-not (Test-Path -LiteralPath "Registry::$k")) { continue }   # normal on a fresh PC: nothing to save
+    reg export $k ("$bk\" + ($k -replace '[\\ ]', '_') + '.reg') /y | Out-Null
+    if ($LASTEXITCODE) { throw "Could not save $k" }
 }
 # 3. folder permissions (restore with: icacls <parent> /restore <file>)
 foreach ($p in $AclPaths) {

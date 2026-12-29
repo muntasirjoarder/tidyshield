@@ -6,7 +6,7 @@
            by a test tool. Never ship that one.
 .EXAMPLE   .\build.ps1
 #>
-[CmdletBinding()] param([string]$Version = '1.3.0', [switch]$Test)
+[CmdletBinding()] param([string]$Version = '1.3.1', [switch]$Test)
 $ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'
 $repo = Split-Path $PSScriptRoot -Parent; $tools = "$PSScriptRoot\.tools"; $build = "$PSScriptRoot\build"; $wv = "$tools\webview2"
 if ($Version -notmatch '^\d+\.\d+\.\d+$') { throw 'Version must look like 1.2.3' }

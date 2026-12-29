@@ -165,7 +165,7 @@ function Get-PcProfile($F) {
     $av = @(Get-CimInstance -Namespace root\SecurityCenter2 -ClassName AntiVirusProduct -ErrorAction SilentlyContinue | Where-Object { ($_.productState -shr 12) -band 1 } | ForEach-Object displayName | Select-Object -Unique)
     $web = @(Get-ChildItem 'HKLM:\SOFTWARE\Clients\StartMenuInternet', 'HKCU:\SOFTWARE\Clients\StartMenuInternet' -ErrorAction SilentlyContinue | ForEach-Object { "$($_.GetValue(''))" } | Where-Object { $_ -and $_ -ne 'Internet Explorer' } | Select-Object -Unique)
     $battery = [bool](Get-CimInstance Win32_Battery -ErrorAction SilentlyContinue); $domain = (Get-CimInstance Win32_ComputerSystem).PartOfDomain
-    $work = $domain -or [bool]((dsregcmd /status 2>$null) -match '^\s*MdmUrl\s*:\s*http')
+    $work = $domain -or [bool]((dsregcmd /status) -match '^\s*MdmUrl\s*:\s*http')
     $notes = @(if ($work) { 'Your workplace or school manages this PC. It can undo changes made here, so ask its IT team first.' }
                if (-not (Get-Command winget.exe -ErrorAction SilentlyContinue)) { 'App updates could not be checked, because Windows'' own installer (winget) is missing. Install "App Installer" from the Microsoft Store, then scan again.' }
                if (-not $av) { 'No antivirus reported itself as on. Open Windows Security and check.' }

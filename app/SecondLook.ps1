@@ -95,7 +95,7 @@ function Test-AlreadyNewest([string]$Id, [string]$Available) {
 # the program as winget knows it: @{ id; version; available } ('' = already the newest), or nothing if winget can't tell
 function Find-WingetApp([string]$Name) {
     if (-not (Get-Command winget.exe -ErrorAction SilentlyContinue)) { return }
-    $o = @(& winget.exe list --name $Name --exact --accept-source-agreements --disable-interactivity 2>$null | Where-Object { $_ -match '\swinget\s*$' })
+    $o = @(& winget.exe list --name $Name --exact --accept-source-agreements --disable-interactivity | Where-Object { $_ -match '\swinget\s*$' })
     if ($o.Count -ne 1 -or -not $o[0].StartsWith("$Name ")) { return }
     $c = @($o[0].Substring($Name.Length).Trim() -split '\s+'); if ($c.Count -notin 3, 4 -or $c[0] -notmatch '^[\w.+-]+$' -or $c[1] -notmatch '^\d') { return }
     @{ id = $c[0]; version = $c[1]; available = $(if ($c.Count -eq 4) { $c[2] } else { '' }) }

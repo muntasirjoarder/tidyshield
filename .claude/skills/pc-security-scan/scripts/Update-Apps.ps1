@@ -16,13 +16,13 @@ $common = '--exact --silent --accept-package-agreements --accept-source-agreemen
 
 # what winget currently offers, by id
 $pending = @{}
-foreach ($l in (winget upgrade --source winget --include-unknown --accept-source-agreements --disable-interactivity 2>$null)) {
+foreach ($l in (winget upgrade --source winget --include-unknown --accept-source-agreements --disable-interactivity)) {
     foreach ($i in $Id) { if ($l -match "\s$([regex]::Escape($i))\s+(\S.*?)\s+(\S+)(?:\s+winget)?\s*$") { $pending[$i] = "$($Matches[1]) -> $($Matches[2])" } }
 }
 foreach ($i in $Id) {
     if (-not $pending.ContainsKey($i)) {
         # 'winget upgrade' can list a package under another source's id (e.g. PuTTY under msstore): ask for this id directly
-        foreach ($l in (winget list --id $i --exact --accept-source-agreements --disable-interactivity 2>$null)) { if ($l -match "\s$([regex]::Escape($i))\s+(\S.*?)\s+(\S+)\s+winget\s*$") { $pending[$i] = "$($Matches[1]) -> $($Matches[2])" } }
+        foreach ($l in (winget list --id $i --exact --accept-source-agreements --disable-interactivity)) { if ($l -match "\s$([regex]::Escape($i))\s+(\S.*?)\s+(\S+)\s+winget\s*$") { $pending[$i] = "$($Matches[1]) -> $($Matches[2])" } }
     }
     if (-not $pending.ContainsKey($i)) { Log "SKIP  $i : no upgrade offered (already current, or the id is wrong)"; continue }
     if (-not $Apply) { '{0,-42} {1}' -f $i, $pending[$i]; continue }

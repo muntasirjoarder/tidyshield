@@ -43,7 +43,7 @@ function Get-SystemFacts {
         Legacy = $env:firmware_type -eq 'Legacy'; Board = "$($bb.Manufacturer) $($bb.Product)"; Gigabyte = $bb.Manufacturer -match 'Gigabyte'
         Bios = "$($bios.SMBIOSBIOSVersion) ($(if ($bios.ReleaseDate) { $bios.ReleaseDate.ToString('yyyy-MM-dd') } else { 'date unknown' }))"; Cpu = $cpu; Intel = $cpu -match 'Intel'; NoCet = Test-CpuTooOldForCet $cpu
         DiskNumber = "$($disk.Number)"; Mbr = "$($disk.PartitionStyle)" -eq 'MBR'; Tpm = [bool]$tpm
-        Entra = [bool]((dsregcmd /status 2>$null) -match 'AzureAdJoined\s*:\s*YES'); User = "$env:USERDOMAIN\$env:USERNAME"
+        Entra = [bool]((dsregcmd /status) -match 'AzureAdJoined\s*:\s*YES'); User = "$env:USERDOMAIN\$env:USERNAME"
     }
 }
 

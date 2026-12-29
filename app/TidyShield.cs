@@ -310,6 +310,8 @@ class MainForm : Form
                 case "report": Post(id, "result", Report((string)a["file"])); break;
                 case "saveFile": Post(id, "result", SaveFile((string)a["name"], (string)a["text"])); break;
                 case "share": Post(id, "result", Share((string)a["site"], (string)a["text"])); break;
+                case "describe": Post(id, "result", Ok(true, Describe((string)a["text"]))); break;
+                case "issue": Post(id, "result", Issue((string)a["text"])); break;
                 case "copy": Clipboard.SetText((string)a["text"]); Post(id, "result", Ok(true, "")); break;
                 case "savePicture": Post(id, "result", SavePicture((string)a["png"])); break;
                 default: throw new ArgumentException("Unknown request");
@@ -362,6 +364,24 @@ class MainForm : Form
         string link = Pages["source"], url = string.Format(Sites[site], Uri.EscapeDataString(text.Replace(link, "").Trim()), Uri.EscapeDataString(link));
         if (url.Length > 2000) return Ok(false, "The text is too long to send this way. Make it shorter, or use Copy text.");   // Windows opens addresses of up to 2083 characters
         if (site == "facebook") Clipboard.SetText(text);   // Facebook takes only the link
+        Program.OpenAsUser("\"" + url + "\""); return Ok(true, "");
+    }
+    // a problem report is public: take out who and which PC this is, and add the versions
+    static string Describe(string text)
+    {
+        text = Regex.Replace(text, @"([a-z]:\\users\\)[^\\/:*?""<>|\r\n]+", "$1(name)", RegexOptions.IgnoreCase);
+        text = Regex.Replace(text, @"S-1-5-21-[\d-]+", "(account)"); text = Regex.Replace(text, @"[\w.+-]+@[\w-]+\.[\w.-]+", "(email)");
+        List<string> names = new List<string> { Environment.MachineName, Environment.UserName, Environment.UserDomainName, Path.GetFileName(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)) };
+        if (Data.Other != null) names.AddRange(Data.Other.Name.Split('\\'));
+        foreach (string n in names) if (!string.IsNullOrEmpty(n)) text = Regex.Replace(text, @"(?<!\w)" + Regex.Escape(n) + @"(?!\w)", "(name)", RegexOptions.IgnoreCase);
+        using (Microsoft.Win32.RegistryKey k = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Windows NT\CurrentVersion"))
+            return text + "\n\nTidyShield " + Assembly.GetExecutingAssembly().GetName().Version.ToString(3) + ", Windows build " + k.GetValue("CurrentBuild") + " (" + k.GetValue("DisplayVersion") + "), " + System.Globalization.CultureInfo.InstalledUICulture.Name;
+    }
+    static object Issue(string text)   // the first line is the title
+    {
+        string[] p = text.Trim().Split(new[] { '\n' }, 2); if (p[0].Length == 0) return Ok(false, "The report is empty.");
+        string url = Pages["issues"] + "/new?title=" + Uri.EscapeDataString(p[0].Trim()) + "&body=" + Uri.EscapeDataString(p.Length > 1 ? p[1].Trim() : "");
+        if (url.Length > 2000) return Ok(false, "The report is too long to send this way. Make it shorter, or use Copy text and paste it on GitHub.");
         Program.OpenAsUser("\"" + url + "\""); return Ok(true, "");
     }
     object SavePicture(string png)

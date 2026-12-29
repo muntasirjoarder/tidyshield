@@ -80,7 +80,7 @@ History, with Undo where possible.
 | You may wonder | Answer |
 |---|---|
 | Why does it need administrator rights? | Windows only lets administrators read security logs and change security settings. |
-| Does it send anything to anyone? | Nothing to us, and nothing about you or your files to anyone. It checks for app and Windows updates through Microsoft's own tools. The online look-up is **off** until you turn it on; it then sends app names and version numbers to `nvd.nist.gov` and flaw numbers to `api.first.org`. The window is shown by Microsoft Edge WebView2, which may contact Microsoft by itself. **Check for updates** asks `api.github.com` for the newest version number, only when you press it. If you press a **Share** button, your browser opens the website you pick, with the text you saw. Nothing is posted until you press Post there. |
+| Does it send anything to anyone? | Nothing to us, and nothing about you or your files to anyone. It checks for app and Windows updates through Microsoft's own tools. The online look-up is **off** until you turn it on; it then sends app names and version numbers to `nvd.nist.gov` and flaw numbers to `api.first.org`. The window is shown by Microsoft Edge WebView2, which may contact Microsoft by itself. **Check for updates** asks `api.github.com` for the newest version number, only when you press it. If you press a **Share** button, your browser opens the website you pick, with the text you saw. Nothing is posted until you press Post there. If the app shows an error, **Report this problem** opens GitHub with a text you can check and change first. TidyShield takes out your name and PC name where it finds them. |
 | What can't be undone? | App and Windows updates, uninstalled apps, cleaned files, moved folders, removed firewall rules, locked program folders and restore points. |
 | Where is my data? | In `C:\ProgramData\TidyShield`. Only administrators can change it. |
 | How do I remove it? | **Settings > Apps > TidyShield > Uninstall**. It asks if you also want to delete your reports and backups. Fixes you made stay, so undo any you don't want first. |
@@ -171,7 +171,7 @@ TidyShield is made by one person and has been tried on only a few PCs. Your help
 | **New checks and fixes** | Add one that works on any PC and can be undone | PowerShell |
 | **Screens** | Make them clearer, or easier to use with a keyboard or screen reader | HTML, CSS, JavaScript |
 
-**To report something,** [open an issue](https://github.com/muntasirjoarder/tidyshield/issues). Don't attach reports or logs: they list your PC's weak points.
+**To report something,** [open an issue](https://github.com/muntasirjoarder/tidyshield/issues). If the app shows an error, press **Report this problem** there: it fills in the details for you. Don't attach reports or logs: they list your PC's weak points.
 
 **To change the code:**
 

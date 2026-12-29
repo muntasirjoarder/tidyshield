@@ -28,7 +28,7 @@
   const bt = (n, name, s, rec, keep = false, isOn = true) => ({id:'boot:' + n, sec:'speed', kind:'boot', name, why:'Demo Ltd', on:isOn, keep, rec, s, times:s ? 3 : 0, undo:true, verb:'Turn off'});
   const speed = {time:ago(.1), boots:[105, 98, 133, 107].map((s, i) => ({s, time:ago(i + 1)})), items:[bt(1, 'Steam', 14.2, true), bt(2, 'Slack', 6.1, true), bt(3, 'Antivirus', null, false, true), bt(4, 'Proton VPN', null, false), bt(5, 'Teams', null, true, false, false)],
     health:[{name:'Disk: Demo SSD', ok:true, text:'No problems reported. 37 \u00b0C.'}, {name:'Unexpected shutdowns', ok:false, text:'6 in the last 30 days.'}]};
-  const D = {state:null, scan, space, speed, every:'never', net:false, version:'1.3.0', nvd:'', boot:ago(1)};
+  const D = {state:null, scan, space, speed, every:'never', net:false, version:'1.3.1', nvd:'', boot:ago(1)};
   if (on('new')) D.scan = D.space = D.speed = null;
   const log = window.DEMO_LOG = []; let live = 0, cancel = false;
   const pause = ms => new Promise(r => setTimeout(r, ms));
@@ -39,6 +39,7 @@
     if (cmd === 'cancelScan') { cancel = true; return {ok:true}; }
     if (cmd === 'nvdKey') { if (a.text === 'bad') return {ok:false, text:'NVD does not accept <b>this</b> key.'}; D.nvd = a.text ? 'app' : ''; return {ok:true, text:''}; }
     if (cmd === 'checkUpdate') { await pause(300); return on('fail') ? {ok:false, text:'GitHub could not be reached.'} : {ok:true, text:on('update') ? '9.0.0' : D.version, newer:on('update')}; }
+    if (cmd === 'describe') return {ok:true, text:`${a.text}\n\nTidyShield ${D.version}, Windows build 26200 (25H2), en-AU`};
     if (cmd !== 'engine') return {ok:true, text:''};
     if (live) return {ok:false, text:'OVERLAP'};   // the screens must never ask for two at once
     live++; cancel = false;
