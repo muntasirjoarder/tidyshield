@@ -236,7 +236,7 @@ class MainForm : Form
     static readonly Dictionary<string, string> Pages = new Dictionary<string, string> {
         { "encryption", "ms-settings:deviceencryption" }, { "accounts", "ms-settings:otherusers" }, { "security", "windowsdefender:" }, { "network", "ms-settings:network" },
         { "update", "ms-settings:windowsupdate" }, { "store", "ms-windows-store:" }, { "signin", "ms-settings:signinoptions" }, { "nvd", "https://nvd.nist.gov/developers/request-an-api-key" },
-        { "source", "https://github.com/muntasirjoarder/tidyshield" }, { "releases", "https://github.com/muntasirjoarder/tidyshield/releases" }, { "issues", "https://github.com/muntasirjoarder/tidyshield/issues" } };
+        { "source", "https://github.com/muntasirjoarder/tidyshield" }, { "releases", "https://github.com/muntasirjoarder/tidyshield/releases" }, { "latest", "https://github.com/muntasirjoarder/tidyshield/releases/latest" }, { "issues", "https://github.com/muntasirjoarder/tidyshield/issues" } };
     // {0} = the text, {1} = the link. Same rule for sharing: the page picks a site by name, and only the person presses Post there
     static readonly Dictionary<string, string> Sites = new Dictionary<string, string> {
         { "whatsapp", "https://wa.me/?text={0}%0A{1}" }, { "facebook", "https://www.facebook.com/sharer/sharer.php?u={1}" }, { "x", "https://x.com/intent/post?text={0}%0A{1}" }, { "reddit", "https://www.reddit.com/submit?url={1}&title={0}" } };
@@ -304,6 +304,8 @@ class MainForm : Form
                 case "nvdKey":
                     string key = ((string)a["text"]).Trim();
                     ThreadPool.QueueUserWorkItem(delegate { Dictionary<string, object> r; try { r = NvdKey.Set(key); } catch (Exception x) { r = Ok(false, x.Message); } OnUi(delegate { Post(id, "result", r); }); }); break;
+                case "checkUpdate":
+                    ThreadPool.QueueUserWorkItem(delegate { Dictionary<string, object> r; try { r = CheckUpdate(); } catch (Exception x) { Data.Log("update check failed: " + x.Message); r = Ok(false, "GitHub could not be reached. Check your internet connection and try again."); } OnUi(delegate { Post(id, "result", r); }); }); break;
                 case "reveal": Reveal((string)a["path"]); Post(id, "result", Ok(true, "")); break;
                 case "report": Post(id, "result", Report((string)a["file"])); break;
                 case "saveFile": Post(id, "result", SaveFile((string)a["name"], (string)a["text"])); break;
@@ -344,6 +346,16 @@ class MainForm : Form
     {
         using (SaveFileDialog d = new SaveFileDialog { FileName = name, Filter = "Text file|*.txt", DefaultExt = "txt", InitialDirectory = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments) })
         { if (d.ShowDialog(this) != DialogResult.OK) return Ok(false, ""); File.WriteAllText(d.FileName, text, new UTF8Encoding(true)); return Ok(true, ""); }
+    }
+    // only asks for the newest version number. The person downloads and installs it: this program never runs a downloaded file
+    static Dictionary<string, object> CheckUpdate()
+    {
+        ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
+        HttpWebRequest q = (HttpWebRequest)WebRequest.Create("https://api.github.com/repos/muntasirjoarder/tidyshield/releases/latest");
+        q.UserAgent = "TidyShield"; q.Accept = "application/vnd.github+json"; q.Timeout = 15000; q.AllowAutoRedirect = false;
+        string text; using (WebResponse w = q.GetResponse()) using (StreamReader s = new StreamReader(w.GetResponseStream(), Encoding.UTF8)) text = s.ReadToEnd();
+        Match m = Regex.Match((string)((Dictionary<string, object>)Program.Json.DeserializeObject(text))["tag_name"], @"^v(\d{1,5}\.\d{1,5}\.\d{1,5})$"); if (!m.Success) throw new FormatException("unexpected version");
+        Dictionary<string, object> r = Ok(true, m.Groups[1].Value); r["newer"] = new Version(m.Groups[1].Value + ".0") > Assembly.GetExecutingAssembly().GetName().Version; return r;
     }
     static object Share(string site, string text)
     {

@@ -19,7 +19,7 @@ ask for a private contact there.
    .\app\Test-Engine.ps1      # must end with "All passed"
    ```
 
-3. To see the screens without installing, serve `app\ui` with any local web server and open `demo.html` (add `?new`, `?alarm` or `?fail`).
+3. To see the screens without installing, serve `app\ui` with any local web server and open `demo.html` (add `?new`, `?alarm`, `?fail` or `?update`).
 4. Open a pull request that says what changed and how you tested it.
 
 ## Where things are
