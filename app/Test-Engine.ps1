@@ -10,8 +10,11 @@ $ErrorActionPreference = 'Stop'; $script:bad = 0
 $dir = Join-Path $env:TEMP "tidyshield-test-$PID"; $data = "$dir\data"; New-Item -ItemType Directory "$data\undo", "$dir\tmp" -Force | Out-Null
 $run = 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run'; $appr = 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run'; $reg = 'HKCU:\Software\TidyShieldTest'; $name = "TidyShieldTest$PID"
 function Invoke-Engine([string]$Cmd, $A = @{}) {
-    $b = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(($A | ConvertTo-Json -Compress)))
-    $o = & "$PSHOME\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $Engine -Cmd $Cmd -ArgsB64 $b -DataDir $data -Exe "$PSHOME\powershell.exe"
+    # started and quoted as TidyShield.cs does: "&" in 5.1 breaks arguments that contain quotes
+    $b = '"' + (($A | ConvertTo-Json -Compress) -replace '(\\*)"', '$1$1\"') + '"'
+    $i = New-Object Diagnostics.ProcessStartInfo "$PSHOME\powershell.exe", "-NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File `"$Engine`" -Cmd $Cmd -ArgsJson $b -DataDir `"$data`" -Exe `"$PSHOME\powershell.exe`""
+    $i.UseShellExecute = $false; $i.RedirectStandardOutput = $true; $i.StandardOutputEncoding = [Text.Encoding]::UTF8
+    $p = [Diagnostics.Process]::Start($i); $o = $p.StandardOutput.ReadToEnd() -split '\r?\n'; $p.WaitForExit()
     $r = @($o | Where-Object { $_ -like '@@R *' }); if ($r.Count -ne 1) { throw "$Cmd gave $($r.Count) results: $o" }; $r[0].Substring(4) | ConvertFrom-Json
 }
 function Test-That([string]$What, [bool]$Ok, $Info) { if ($Ok) { "ok    $What" } else { $script:bad++; "FAIL  $What  $($Info | ConvertTo-Json -Compress)" } }
@@ -21,6 +24,7 @@ try {
     Save scan @{ items = @(); report = 'AttackSurface-X-new.html'; signs = @(@{ fp = 'mine'; path = $exe }, @{ fp = 'win'; path = "$env:SystemRoot\System32\notepad.exe" }) }
     foreach ($c in @('Fix', 'Nope'), @('Fix', 'Llmnr; calc'), @('Undo', 'StaleFirewall'), @('Update', 'update:Not.InScan'), @('Uninstall', 'uninstall:Not in scan'), @('Clean', 'space:Nope'), @('StartOff', 'boot:0'), @('Block', 'unknown'), @('Block', 'win'), @('Unblock', 'mine'), @('Schedule', ''), @('Nope', '')) {
         $r = Invoke-Engine $c[0] @{ id = $c[1] }; Test-That "refuses $($c -join ' ')" (-not $r.ok -and $r.text) $r }
+    $odd = 'a "b" \"c\\ $(calc) `x; -Cmd Scan ' + [char]0xE9 + [char]0x639; $r = Invoke-Engine Fix @{ id = $odd }; Test-That 'odd text arrives unchanged, as data' ($r.text -ceq "Unknown setting: $odd") $r
     $r = Invoke-Engine Move @{ id = 'space:ollama'; to = $env:SystemDrive }; Test-That 'refuses to move onto the Windows drive' (-not $r.ok) $r
 
     $r = Invoke-Engine Block @{ id = 'mine' }; Test-That 'block moves the file away' ($r.ok -and -not (Test-Path -LiteralPath $exe)) $r
@@ -86,9 +90,11 @@ try {
     } finally { Remove-Item $uk, $hk, $pd -Recurse -Force -ErrorAction SilentlyContinue }
 
     # only the scratch folder is "temp" for these two processes
-    $old = "$dir\tmp\old.bin"; $new = "$dir\tmp\new.txt"; [IO.File]::WriteAllBytes($old, [byte[]]::new(30MB)); (Get-Item $old).LastWriteTime = (Get-Date).AddDays(-9); [IO.File]::WriteAllText($new, 'x')
+    $old = "$dir\tmp\old.bin"; $new = "$dir\tmp\new.txt"; [IO.File]::WriteAllText($old, '')
+    $null = fsutil sparse setflag $old; $f = [IO.File]::OpenWrite($old); $f.SetLength(3GB); $f.Close()   # above 2 GB, but takes no room
+    (Get-Item $old).LastWriteTime = (Get-Date).AddDays(-9); [IO.File]::WriteAllText($new, 'x')
     $t = $env:TEMP, $env:TMP; try { $env:TEMP = $env:TMP = "$dir\tmp"; $r = Invoke-Engine Clean @{ id = 'space:UserTemp' } } finally { $env:TEMP, $env:TMP = $t }
-    Test-That 'clean deletes old files only' ($r.ok -and $r.gb -gt 0 -and -not (Test-Path $old) -and (Test-Path $new)) $r
+    Test-That 'clean deletes old files only, also above 2 GB' ($r.ok -and $r.gb -gt 2.9 -and -not (Test-Path $old) -and (Test-Path $new)) $r
 
     $rep = "$data\reports"; foreach ($f in 'AttackSurface-X-old.html', 'AttackSurface-X-new.html', 'state-backup.txt') { [IO.File]::WriteAllText("$rep\$f", 'x'); (Get-Item "$rep\$f").LastWriteTime = (Get-Date).AddDays(-99) }
     $r = Invoke-Engine Prune @{ days = 90 }; Test-That 'prune keeps the newest report and backups' ($r.ok -and -not (Test-Path "$rep\AttackSurface-X-old.html") -and (Test-Path "$rep\AttackSurface-X-new.html") -and (Test-Path "$rep\state-backup.txt")) $r

@@ -157,12 +157,14 @@ class Engine
     public Process Proc; public string Name; public Dictionary<string, object> Result;
     public bool ReadOnly { get { return Name == "Scan" || Name == "Space" || Name == "Speed"; } }
 
+    // readable on purpose: security tools should see what is asked. Windows' own quoting keeps it one literal value; JSON never ends in a backslash
+    static string Quote(string json) { return "\"" + Regex.Replace(json, "(\\\\*)\"", "$1$1\\\"") + "\""; }
     public static Engine Start(string name, object args, Action<object> progress, Action<Engine> done)
     {
         if (!Commands.Contains(name)) throw new ArgumentException("Unknown command");
         string win = Environment.GetFolderPath(Environment.SpecialFolder.System), ps = Path.Combine(win, @"WindowsPowerShell\v1.0\powershell.exe");
-        string script = Path.Combine(Program.AppDir, @"tools\app\Engine.ps1"), b64 = Convert.ToBase64String(Encoding.UTF8.GetBytes(Program.Json.Serialize(args ?? new object())));
-        ProcessStartInfo i = new ProcessStartInfo(ps, "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"" + script + "\" -Cmd " + name + " -ArgsB64 " + b64 + " -DataDir \"" + Program.DataDir + "\" -Exe \"" + Application.ExecutablePath + "\"");
+        string script = Path.Combine(Program.AppDir, @"tools\app\Engine.ps1");
+        ProcessStartInfo i = new ProcessStartInfo(ps, "-NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File \"" + script + "\" -Cmd " + name + " -ArgsJson " + Quote(Program.Json.Serialize(args ?? new object())) + " -DataDir \"" + Program.DataDir + "\" -Exe \"" + Application.ExecutablePath + "\"");
         i.UseShellExecute = false; i.CreateNoWindow = true; i.RedirectStandardOutput = true; i.RedirectStandardError = true; i.StandardOutputEncoding = Encoding.UTF8; i.WorkingDirectory = win;
         // modules only from places that need admin rights to change
         i.EnvironmentVariables["PSModulePath"] = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), @"WindowsPowerShell\Modules") + ";" + Path.Combine(win, @"WindowsPowerShell\v1.0\Modules");
