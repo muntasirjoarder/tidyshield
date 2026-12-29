@@ -1,5 +1,5 @@
 'use strict';
-// Pretend PC for testing the screens in a browser: demo.html, or demo.html?new, ?alarm, ?fail. Not part of the installed app.
+// Pretend PC for testing the screens in a browser: demo.html, or demo.html?new, ?alarm, ?fail, ?update. Not part of the installed app.
 (() => {
   const on = k => new URLSearchParams(location.search).has(k), ago = d => new Date(Date.now() - d * 864e5).toISOString();
   const fix = (id, kind, area, name, why, level = '', x = {}) => ({id, sec:'fix', kind, area, name, why, level, verb:'Fix', undo:kind !== 'update', ...x});
@@ -38,6 +38,7 @@
     if (cmd === 'save') { D.state = JSON.parse(a.text); return {ok:true}; }
     if (cmd === 'cancelScan') { cancel = true; return {ok:true}; }
     if (cmd === 'nvdKey') { if (a.text === 'bad') return {ok:false, text:'NVD does not accept <b>this</b> key.'}; D.nvd = a.text ? 'app' : ''; return {ok:true, text:''}; }
+    if (cmd === 'checkUpdate') { await pause(300); return on('fail') ? {ok:false, text:'GitHub could not be reached.'} : {ok:true, text:on('update') ? '9.0.0' : D.version, newer:on('update')}; }
     if (cmd !== 'engine') return {ok:true, text:''};
     if (live) return {ok:false, text:'OVERLAP'};   // the screens must never ask for two at once
     live++; cancel = false;
