@@ -10,8 +10,8 @@ https://github.com/user-attachments/assets/dcff4533-8cdd-481f-a571-cb30ba1031b6
 The results shown are made up, and real scans take a few minutes.</em></p>
 
 <p align="center">
-  <a href="https://github.com/muntasirjoarder/tidyshield/releases/download/v1.2.1/TidyShield-Setup-1.2.1.exe"><img src="docs/download-button.svg" alt="Download TidyShield for Windows" width="380"></a><br>
-  Version 1.2.1, 2.3 MB. 64-bit Windows 10 (1809 or later) or Windows 11.<br>
+  <a href="https://github.com/muntasirjoarder/tidyshield/releases/latest/download/TidyShield-Setup.exe"><img src="docs/download-button.svg" alt="Download TidyShield for Windows" width="380"></a><br>
+  Always the <a href="https://github.com/muntasirjoarder/tidyshield/releases/latest">latest version</a>, about 2 MB. 64-bit Windows 10 (1809 or later) or Windows 11.<br>
   <a href="#windows-or-your-antivirus-warns-you">Got a warning?</a> &nbsp;|&nbsp;
   <a href="#is-it-safe">Is it safe?</a> &nbsp;|&nbsp;
   <a href="#build-it-yourself">Build it yourself</a> &nbsp;|&nbsp;
@@ -43,7 +43,7 @@ The results shown are made up, and real scans take a few minutes.</em></p>
 | **License** | [MIT](LICENSE), open source |
 | **Works on** | 64-bit Windows 10 (1809 or later) and Windows 11. Not on Mac, Linux or phones |
 | **Language** | The app is in English. It is made to work on Windows in any language |
-| **Latest version** | 1.2.1 ([all versions](https://github.com/muntasirjoarder/tidyshield/releases)) |
+| **Latest version** | [See what's new](https://github.com/muntasirjoarder/tidyshield/releases/latest) ([all versions](https://github.com/muntasirjoarder/tidyshield/releases)) |
 | **Needs** | Administrator rights. No account. Internet only for updates and the optional online look-up |
 | **Signed** | Not yet, so [Windows warns you](#windows-or-your-antivirus-warns-you) |
 | **Replaces antivirus** | No. Keep yours on |
@@ -98,16 +98,18 @@ a file is harmful, but don't ignore it: check the file first.
 
 ### 1. Check your download
 
-Open PowerShell from the Start menu and paste both lines, then press Enter:
+Open PowerShell from the Start menu and paste all three lines, then press Enter. It asks GitHub for the fingerprint (SHA256) of the latest version and compares your file with it:
 
 ```powershell
-$f = Get-ChildItem "$((New-Object -ComObject Shell.Application).NameSpace('shell:Downloads').Self.Path)\TidyShield-Setup-1.2.1*.exe"
-if (-not $f) { 'NOT FOUND in your Downloads folder' } else { $f | ForEach-Object { $_.Name + $(if ((Get-FileHash $_.FullName).Hash -eq '3c56cb3ba06abcb7b56e2dd1532ef064768c5c37cf314a437e3760b1a628a58f') { ': MATCHES' } else { ': DOES NOT MATCH' }) } }
+$h = ((Invoke-RestMethod https://api.github.com/repos/muntasirjoarder/tidyshield/releases/latest).assets | Where-Object name -like 'TidyShield-Setup*.exe').digest -replace '^sha256:'
+$f = Get-ChildItem "$((New-Object -ComObject Shell.Application).NameSpace('shell:Downloads').Self.Path)\TidyShield-Setup*.exe"
+if (-not $h) { 'NOT CHECKED: GitHub could not be reached' } elseif (-not $f) { 'NOT FOUND in your Downloads folder' } else { $f | ForEach-Object { $_.Name + $(if ((Get-FileHash $_.FullName).Hash -eq $h) { ': MATCHES' } else { ': DOES NOT MATCH' }) } }
 ```
 
-- **MATCHES**: it is exactly the file published here.
-- **DOES NOT MATCH**: it isn't. Delete it, don't run it, and download it again from this page.
+- **MATCHES**: it is exactly the latest file published here.
+- **DOES NOT MATCH**: it is an older version, or not our file. Delete it, don't run it, and download it again from this page.
 - **NOT FOUND**: the file isn't in your Downloads folder, so nothing was checked. If you saved it somewhere else, move it to Downloads and try again.
+- **NOT CHECKED**: check your internet connection and try again.
 
 ### 2. Find your warning
 
@@ -136,11 +138,12 @@ if (-not $f) { 'NOT FOUND in your Downloads folder' } else { $f | ForEach-Object
 Would you rather not trust a ready-made file? Read the code and make your own. You need only Windows and
 [Git](https://git-scm.com/downloads/win), and no programming knowledge.
 
-1. Open PowerShell and get the code of version 1.2.1:
+1. Open PowerShell and get the code of the latest version:
 
    ```powershell
-   git clone --branch v1.2.1 https://github.com/muntasirjoarder/tidyshield.git
+   git clone https://github.com/muntasirjoarder/tidyshield.git
    cd tidyshield
+   git checkout (Invoke-RestMethod https://api.github.com/repos/muntasirjoarder/tidyshield/releases/latest).tag_name
    ```
 
 2. Build it. The first time, this downloads two tools, [Inno Setup](https://jrsoftware.org/isinfo.php) and Microsoft WebView2, and stops if either isn't the expected file:

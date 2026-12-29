@@ -19,7 +19,8 @@ SetupIconFile=build\TidyShield.ico
 UninstallDisplayIcon={app}\TidyShield.exe
 WizardStyle=modern
 OutputDir=build
-OutputBaseFilename=TidyShield-Setup-{#AppVersion}
+; the same name every time: the README links to releases/latest/download/TidyShield-Setup.exe
+OutputBaseFilename=TidyShield-Setup
 
 [Tasks]
 Name: desktop; Description: "Put a shortcut on the desktop"
