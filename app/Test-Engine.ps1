@@ -90,9 +90,11 @@ try {
     } finally { Remove-Item $uk, $hk, $pd -Recurse -Force -ErrorAction SilentlyContinue }
 
     # only the scratch folder is "temp" for these two processes
-    $old = "$dir\tmp\old.bin"; $new = "$dir\tmp\new.txt"; [IO.File]::WriteAllBytes($old, [byte[]]::new(30MB)); (Get-Item $old).LastWriteTime = (Get-Date).AddDays(-9); [IO.File]::WriteAllText($new, 'x')
+    $old = "$dir\tmp\old.bin"; $new = "$dir\tmp\new.txt"; [IO.File]::WriteAllText($old, '')
+    $null = fsutil sparse setflag $old; $f = [IO.File]::OpenWrite($old); $f.SetLength(3GB); $f.Close()   # above 2 GB, but takes no room
+    (Get-Item $old).LastWriteTime = (Get-Date).AddDays(-9); [IO.File]::WriteAllText($new, 'x')
     $t = $env:TEMP, $env:TMP; try { $env:TEMP = $env:TMP = "$dir\tmp"; $r = Invoke-Engine Clean @{ id = 'space:UserTemp' } } finally { $env:TEMP, $env:TMP = $t }
-    Test-That 'clean deletes old files only' ($r.ok -and $r.gb -gt 0 -and -not (Test-Path $old) -and (Test-Path $new)) $r
+    Test-That 'clean deletes old files only, also above 2 GB' ($r.ok -and $r.gb -gt 2.9 -and -not (Test-Path $old) -and (Test-Path $new)) $r
 
     $rep = "$data\reports"; foreach ($f in 'AttackSurface-X-old.html', 'AttackSurface-X-new.html', 'state-backup.txt') { [IO.File]::WriteAllText("$rep\$f", 'x'); (Get-Item "$rep\$f").LastWriteTime = (Get-Date).AddDays(-99) }
     $r = Invoke-Engine Prune @{ days = 90 }; Test-That 'prune keeps the newest report and backups' ($r.ok -and -not (Test-Path "$rep\AttackSurface-X-old.html") -and (Test-Path "$rep\AttackSurface-X-new.html") -and (Test-Path "$rep\state-backup.txt")) $r

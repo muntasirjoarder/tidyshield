@@ -51,7 +51,7 @@ foreach ($b in $all) {
         else { foreach ($p in $b.Paths) { Clear-Path $p $b.Age $b.Exclude } }
         # measured where the item lives; ComponentStore has no folder to measure, so the drive's free space is used
         $freed = if ($b.Paths.Count) { $size - (Get-Size $b) } else { (& $sysFree) - $f0 }
-        $total += [math]::Max(0, $freed)
+        if ($freed -gt 0) { $total += $freed }   # not [math]::Max(0, ...): 5.1 picks its Int32 version, which fails above 2 GB
         Write-Log ('{0}: freed {1:N2} GB ({2})' -f $b.Name, ($freed / 1GB), (Get-Method $b))
     } catch { Write-Log "$($b.Name): ERROR $($_.Exception.Message)" }
 }
