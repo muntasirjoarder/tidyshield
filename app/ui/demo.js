@@ -39,6 +39,7 @@
     if (cmd === 'cancelScan') { cancel = true; return {ok:true}; }
     if (cmd === 'nvdKey') { if (a.text === 'bad') return {ok:false, text:'NVD does not accept <b>this</b> key.'}; D.nvd = a.text ? 'app' : ''; return {ok:true, text:''}; }
     if (cmd === 'checkUpdate') { await pause(300); return on('fail') ? {ok:false, text:'GitHub could not be reached.'} : {ok:true, text:on('update') ? '9.0.0' : D.version, newer:on('update')}; }
+    if (cmd === 'describe') return {ok:true, text:`${a.text}\n\nTidyShield ${D.version}, Windows build 26200 (25H2), en-AU`};
     if (cmd !== 'engine') return {ok:true, text:''};
     if (live) return {ok:false, text:'OVERLAP'};   // the screens must never ask for two at once
     live++; cancel = false;

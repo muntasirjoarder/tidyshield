@@ -26,7 +26,7 @@ const SETTINGS = {online:false, tell:true, ask:false, share:true, to:'', low:'15
 let st, scan, space, speed, info = {}, items = [], view = 'scan', area, drive, task = null, queue = [], cur = null, total = 0, doneN = 0;
 let sel = null, filt = 'all', open = false, stopNote = '', backedUp = false, closing = false, unsel = new Set(), picks = new Set(), errs = {}, sessionLog = [];
 
-function save(){ host.call('save', {text:JSON.stringify(st)}).then(r => { if (!r.ok) tell('Your progress could not be saved', r.text); }); }
+function save(){ host.call('save', {text:JSON.stringify(st)}).then(r => { if (!r.ok) tell('Your progress could not be saved', r.text, 'Saving progress'); }); }
 const kinds = {setting:1, update:1};
 function build(){
   const add = (src, d) => (d?.items || []).forEach(i => {
@@ -89,7 +89,7 @@ async function measure(what){
   if (r.ok) await load();
   task = null;
   if (mine.stopped) { record({sec:'scan', stopped:true}); save(); return render(); }
-  if (!r.ok) { render(); return tell(what === 'scan' ? 'The scan did not finish' : 'This could not be measured', r.text); }
+  if (!r.ok) { render(); return tell(what === 'scan' ? 'The scan did not finish' : 'This could not be measured', r.text, {scan:'Scanning', space:'Measuring space', speed:'Measuring startup speed'}[what]); }
   if (what === 'scan') { errs = {}; build(); recordScan(); save(); if (+st.set.keep) engine('Prune', {days:+st.set.keep}); }
   render();
 }
@@ -112,7 +112,7 @@ async function next(){
   i.state = 'running'; cur = {id:j.id, text:`${DOING(i)}: ${i.name}`}; render();
   if (cmdOf(i) === 'Fix' && !backedUp) {
     cur.text = 'Saving a backup first'; render(); const b = await engine('Backup', {});
-    if (!b.ok) { out.r = 'Not changed'; get(j.id).state = 'todo'; cur = null; clearQueue('The backup failed, so nothing was changed.'); return tell('Nothing was changed', `The backup failed, so TidyShield stopped. ${b.text}`); }
+    if (!b.ok) { out.r = 'Not changed'; get(j.id).state = 'todo'; cur = null; clearQueue('The backup failed, so nothing was changed.'); return tell('Nothing was changed', `The backup failed, so TidyShield stopped. ${b.text}`, 'Saving a backup before a fix'); }
     backedUp = true; cur.text = `${DOING(i)}: ${i.name}`; render();
   }
   const r = await engine(cmdOf(i), {id:j.id, to:target()}); cur = null; doneN++; const x = get(j.id);
@@ -128,7 +128,7 @@ function clearQueue(note){ queue.forEach(j => { get(j.id).state = 'todo'; entry(
 /* any other single change: network, blocking, undo */
 async function single(text, name, args, ok){ if (!idle()) return tell('One moment', 'Wait until the current job has finished.');
   cur = {id:null, text}; total = 1; doneN = 0; stopNote = ''; render(); const r = await engine(name, args); cur = null;
-  if (r.ok) { ok(r); save(); } render(); if (!r.ok) tell('That did not work', r.text); }
+  if (r.ok) { ok(r); save(); } render(); if (!r.ok) tell('That did not work', r.text, text); }
 function undo(h, k){ const x = entry(h).items[k]; const boot = x.id.startsWith('boot:');
   const back = () => { x.ok = false; x.undo = false; x.r = `Undone at ${clock(new Date())}`; if (boot) st.done[x.id] = {t:new Date().toISOString(), name:x.name, off:false, restart:true}; else delete st.done[x.id]; build(); };
   if (x.id.startsWith('manual:')) { back(); save(); return render(); }
@@ -147,7 +147,7 @@ const tag = i => i.level && needs(i) ? `<span class="tag ${e(i.level)}">${i.leve
 const size = g => g == null ? 'Size not known' : g < 0.1 ? 'Under 0.1 GB' : `${g.toFixed(1)} GB`;
 function row(i, check = true){ const c = check && !hand(i) && i.kind !== 'move';
   return `<li class="row ${check && i.kind !== 'move' ? '' : 'nocheck'}">${check && hand(i) ? '<span></span>' : c ? `<input type="checkbox" data-do="pick" data-id="${e(i.id)}" aria-label="Select ${e(i.name)}" ${i.on && !isDone(i) ? 'checked' : ''} ${todo(i) ? '' : 'disabled'}>` : ''}
-    <div><b>${e(i.name)}</b>${tag(i)}<small class="${i.err ? 'err' : ''}">${e(i.err || i.why)}</small>${i.cant && needs(i) ? `<small>Why the app can’t: ${e(i.cant)}</small>` : ''}</div><span class="num">${i.sec === 'space' ? size(i.gb) : ''}</span><span class="ra">${view === 'fix' && todo(i) ? `<button class="btn quiet" data-do="ignore" data-id="${e(i.id)}" aria-label="Ignore: ${e(i.name)}">Ignore</button>` : ''}${action(i)}</span></li>`; }
+    <div><b>${e(i.name)}</b>${tag(i)}<small class="${i.err ? 'err' : ''}">${e(i.err || i.why)}</small>${i.err ? `<button class="link" data-do="problem" data-id="${e(i.id)}" aria-label="Report this problem: ${e(i.name)}">Report this problem</button>` : ''}${i.cant && needs(i) ? `<small>Why the app can’t: ${e(i.cant)}</small>` : ''}</div><span class="num">${i.sec === 'space' ? size(i.gb) : ''}</span><span class="ra">${view === 'fix' && todo(i) ? `<button class="btn quiet" data-do="ignore" data-id="${e(i.id)}" aria-label="Ignore: ${e(i.name)}">Ignore</button>` : ''}${action(i)}</span></li>`; }
 const group = (h, hint, list, check) => list.length ? `<section><h2>${h}</h2><p class="hint">${hint}</p><ul class="rows">${list.map(i => row(i, check)).join('')}</ul></section>` : '';
 const progress = (h, sub, stop) => [h, `<span>${e(task.text)}</span><div class="bar"><i data-prog style="width:${task.p}%"></i></div>`, stop ? '<button class="ghost" data-do="stopscan">Stop scan</button>' : '', `<section><h2>${h.replace('…', '')}</h2><p class="hint">${sub}</p></section>`];
 
@@ -276,7 +276,7 @@ const V = {
     const link = (n, w, k, b) => `<li class="row nocheck"><div><b>${n}</b><small>${w}</small></div><span></span><button class="btn" data-do="openset" data-id="${k}">${b}</button></li>`, text = (n, w) => `<li class="row nocheck"><div><b>${n}</b><small>${w}</small></div></li>`;
     return ['About TidyShield', `Version ${e(info.version)}. Free and open source, made by Muntasir Joarder.`, `<button class="ghost shr" data-do="openset" data-id="source">${STAR}Star on GitHub</button>`, `<div class="set">
       <section><h2>What it does</h2><p class="hint">Checks this PC for signs of a break-in, fixes weak settings, frees up space and speeds up startup. It changes nothing until you say so. It does not replace your antivirus.</p></section>
-      <section><h2>Your privacy</h2><ul class="rows">${text('Everything stays on this PC', 'Your reports, history and backups are in C:\\ProgramData\\TidyShield. TidyShield has no account, no ads and no tracking.')}${text('When it goes online', 'To look for app and Windows updates. If you turn on the online look-up, it also sends your app names and versions to nvd.nist.gov and first.org. If you press Check for updates, it asks github.com for the newest version number. If you share a result, your browser opens the website you pick with the text you see.')}</ul></section>
+      <section><h2>Your privacy</h2><ul class="rows">${text('Everything stays on this PC', 'Your reports, history and backups are in C:\\ProgramData\\TidyShield. TidyShield has no account, no ads and no tracking.')}${text('When it goes online', 'To look for app and Windows updates. If you turn on the online look-up, it also sends your app names and versions to nvd.nist.gov and first.org. If you press Check for updates, it asks github.com for the newest version number. If you share a result, your browser opens the website you pick with the text you see. If you report a problem, it opens GitHub with the text you see.')}</ul></section>
       <section><h2>Help and updates</h2><ul class="rows"><li class="row nocheck"><div><b>Updates</b><small role="status" class="${upd.bad ? 'err' : ''}">${e(upd.text || `You have version ${info.version}. TidyShield does not update itself.`)}</small></div><span></span>${upd.newer ? `<button class="btn fill" data-do="openset" data-id="latest">Get version ${e(upd.newer)}</button>` : `<button class="btn" data-do="update" ${upd.busy ? 'disabled' : ''}>${upd.busy ? 'Checking…' : 'Check for updates'}</button>`}</li>${link('All versions', 'See what changed in each one.', 'releases', 'See versions')}${link('Report a problem', 'Opens a public page on GitHub. Don’t post your reports there: they list your PC’s weak points.', 'issues', 'Report')}${link('Source code', 'See how it works, or help improve it.', 'source', 'Open GitHub')}</ul></section>
       <section><h2>Legal</h2><ul class="rows">${text('MIT license', 'Free to use, change and share. It comes without any warranty.')}${text('Made with', 'Microsoft Edge WebView2 and Inno Setup. This product uses the NVD API but is not endorsed or certified by the NVD.')}</ul></section></div>`]; }
 };
@@ -309,7 +309,8 @@ let onYes;
 function dialog(html, wide){ const d = $('dlg'); d.className = wide ? 'wide' : ''; d.innerHTML = html; if (!d.open) d.showModal(); }
 function ask(title, list, note, yes, fn, extra = ''){ onYes = fn;
   dialog(`<h2 id="dlgh">${e(title)}</h2>${list.length ? `<ul>${list.map(i => `<li>${e(i.name)}<small>${i.sec === 'space' ? size(i.gb) : e(i.why)}</small></li>`).join('')}</ul>` : ''}<p>${e(note)}</p>${extra}<div class="dact"><button class="btn" data-do="close">Cancel</button><button class="btn fill" data-do="yes">${e(yes)}</button></div>`); }
-function tell(title, text){ dialog(`<h2 id="dlgh">${e(title)}</h2><p style="margin-top:10px">${e(text)}</p><div class="dact"><button class="btn fill" data-do="close">OK</button></div>`); }
+let oops;   // what the open message is about: [what the app was doing, the error]
+function tell(title, text, doing){ oops = [doing, `${title}. ${text}`]; dialog(`<h2 id="dlgh">${e(title)}</h2><p style="margin-top:10px">${e(text)}</p><div class="dact">${doing ? '<button class="btn" data-do="problem">Report this problem</button>' : ''}<button class="btn fill" data-do="close">OK</button></div>`); }
 function askFix(l){ const upd = l.some(i => i.verb === 'Update'), rem = l.some(i => i.verb === 'Uninstall'), set = l.some(i => cmdOf(i) === 'Fix'), n = things(l.length, 'fix');
   ask(`Apply ${n}?`, l, `${set ? 'Your current settings are saved first, so you can undo setting changes. Windows also makes a restore point if it can. ' : ''}${upd ? 'Updates can’t be undone here, and may close the app. ' : ''}${rem ? 'Uninstalled apps can’t be put back here. Copy out anything you saved in them first. An app’s own uninstall window may open. ' : ''}`, `Apply ${n}`, () => run(l)); }
 const OPEN = {encryption:'Open encryption settings', accounts:'Open account settings', security:'Open Windows Security', network:'Open network settings', update:'Open Windows Update', store:'Open Microsoft Store', signin:'Open sign-in settings'};
@@ -383,6 +384,13 @@ function share(v){ const p = shareable(v); if (!p) return;
     <p id="said" class="said" role="status"></p></div></div><p class="passed">Only what you see here is shared, and nothing is posted until you press Post on the website. Your PC’s name, your apps and anything still to fix are left out.</p><div class="dact"><button class="btn quiet shr" data-do="openset" data-id="source">${STAR}Star on GitHub</button></div>`, true); drawCard(p); }
 async function shareVia(cmd, args, done){ const r = await host.call(cmd, args), s = $('said'); if (!s) return; s.className = `said ${r.ok ? 'good' : 'bad'}`; s.textContent = r.ok ? done : r.text; }
 
+/* ---------- problem reports: the person sees, edits and posts the exact text */
+async function problem(doing, text){ const r = await host.call('describe', {text:`${doing}: did not work\n\nWhat went wrong:\n${text.slice(0, 600)}`});
+  dialog(`<h2 id="dlgh">Report this problem</h2><p class="hint">This opens GitHub in your browser with the text below. You need a free GitHub account, and nothing is posted until you press Create there.</p>
+    <div class="share one"><div><label for="post">Your report</label><textarea id="post">${e(r.text)}\n\nWhat I was doing:\n</textarea></div></div>
+    <p class="passed">Anyone can read reports on GitHub. Your name and PC name were taken out where TidyShield found them. Please check the text, and remove anything private.</p><p id="said" class="said" role="status"></p>
+    <div class="dact"><button class="btn" data-do="close">Cancel</button><button class="btn" data-do="copypost">Copy text</button><button class="btn fill" data-do="sendissue">Open on GitHub</button></div>`, true); }
+
 /* ---------- new versions: asked only when someone presses the button */
 let upd = {};
 async function checkUpdate(){ upd = {busy:true}; render(); const r = await host.call('checkUpdate');
@@ -426,14 +434,15 @@ const ACT = {
   deep:() => ask('Restart and run a deep virus scan?', [], 'Save your work first. The PC restarts, scans for about 15 minutes, then opens Windows again.', 'Restart and scan', () => single('Starting the deep scan', 'DeepScan', {}, () => { st.alarm.deep = true; did('Deep virus scan started'); })),
   clear:() => ask('Clear all history?', [], 'The list and its reports are deleted, and past changes can no longer be undone from here. Your fixes stay in place.', 'Clear history', async () => { st.hist = []; sessionLog = []; save(); render(); const r = await engine('Prune', {days:0}); if (!r.ok) tell('The reports could not be deleted', r.text); }),
   update:checkUpdate, share, shareto:k => $('post').value.trim() ? shareVia('share', {site:k, text:$('post').value}, k === 'facebook' ? 'Facebook opens with the link. Your text is copied, so press Ctrl+V there to paste it.' : `${SITES[k]} opens in your browser with your text and link.`) : $('post').focus(),
-  copypost:() => $('post').value.trim() ? shareVia('copy', {text:$('post').value}, 'Text copied. Paste it into your post.') : $('post').focus(),
+  copypost:() => $('post').value.trim() ? shareVia('copy', {text:$('post').value}, 'Text copied. Now paste it where you want it.') : $('post').focus(),
   savepic:() => shareVia('savePicture', {png:$('pic').toDataURL('image/png').split(',')[1]}, 'Picture saved.'),
+  problem:id => { const x = id && get(id); x ? problem(`${DOING(x)}: ${x.name}`, x.err) : problem(...oops); }, sendissue:() => shareVia('issue', {text:$('post').value}, 'Opened in your browser. Press Create there to post it.'),
   close:() => $('dlg').close(), yes:() => { const f = onYes; onYes = null; $('dlg').close(); if (f) f(); },
 };
 document.addEventListener('click', ev => { const b = ev.target.closest('[data-do]'); if (b && !b.disabled) ACT[b.dataset.do]?.(b.dataset.id, b); });
 document.addEventListener('change', async ev => { const k = ev.target.dataset.set, v = ev.target.value; if (!k) return;
   if (k === 'every') { if (!idle()) { render(); return tell('One moment', 'Wait until the current job has finished.'); }
-    const r = await engine('Schedule', {every:v}); if (r.ok) info.every = v; else tell('The schedule was not changed', r.text); return render(); }
+    const r = await engine('Schedule', {every:v}); if (r.ok) info.every = v; else tell('The schedule was not changed', r.text, 'Changing the scan schedule'); return render(); }
   st.set[k] = v; save(); render(); });
 document.addEventListener('input', ev => { if (ev.target.id === 'nvdkey') nvdText = ev.target.value; });
 window.addEventListener('contextmenu', ev => ev.preventDefault());
