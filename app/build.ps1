@@ -1,6 +1,6 @@
 #Requires -Version 5.1
 <#
-.SYNOPSIS  Builds the TidyShield app (build\app) and its installer (build\TidyShield-Setup-<version>.exe). Needs only Windows:
+.SYNOPSIS  Builds the TidyShield app (build\app) and its installer (build\TidyShield-Setup.exe). Needs only Windows:
            the C# compiler is part of .NET Framework; Inno Setup and WebView2 are downloaded once to .tools and checked by hash.
            -Test also builds build\test: same files, but its data folder comes from TIDYSHIELD_DATA and the page can be driven
            by a test tool. Never ship that one.
@@ -62,4 +62,4 @@ if ($Test) { New-App "$build\test" @('/define:TEST') }
 
 # ---------- installer
 & $iscc /Qp "/DAppVersion=$Version" "$PSScriptRoot\installer.iss"; if ($LASTEXITCODE) { throw 'The installer was not built.' }
-Get-Item "$build\TidyShield-Setup-$Version.exe" | Select-Object FullName, @{ n = 'MB'; e = { [math]::Round($_.Length / 1MB, 1) } }
+Get-Item "$build\TidyShield-Setup.exe" | Select-Object FullName, @{ n = 'MB'; e = { [math]::Round($_.Length / 1MB, 1) } }

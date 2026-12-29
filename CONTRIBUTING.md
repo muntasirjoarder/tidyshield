@@ -45,7 +45,8 @@ ask for a private contact there.
 
 ## Releases (maintainer)
 
-Merge to `main`, set the version in `app/build.ps1`, build, then tag that commit `v<version>` and attach the installer with its SHA256.
-Then update the version, download link, size and SHA256 in `README.md`: the download button points at one exact file.
+Set the version in `app/build.ps1`, merge to `main`, build, then tag that commit `v<version>` and attach the installer with its SHA256.
+**Keep the file name `TidyShield-Setup.exe`** and attach no other `.exe`. The README's download button and check always use the latest release that
+isn't a pre-release, so `README.md` needs no change.
 
 By contributing you agree that your work is under the [MIT license](LICENSE).
