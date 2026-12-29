@@ -44,7 +44,11 @@ static class Program
         if (args.Length == 1 && args[0] == "--background") { Background.Run(); return 0; }
 
         bool first;
-        using (Mutex one = new Mutex(true, "Local\\TidyShieldWindow", out first))
+        string name = "Local\\TidyShieldWindow";
+#if TEST
+        name += "Test";   // so it can run next to the installed app
+#endif
+        using (Mutex one = new Mutex(true, name, out first))
         {
             if (!first) { ShowOther(); return 0; }
             Application.Run(new MainForm());
@@ -233,6 +237,9 @@ class MainForm : Form
         { "encryption", "ms-settings:deviceencryption" }, { "accounts", "ms-settings:otherusers" }, { "security", "windowsdefender:" }, { "network", "ms-settings:network" },
         { "update", "ms-settings:windowsupdate" }, { "store", "ms-windows-store:" }, { "signin", "ms-settings:signinoptions" }, { "nvd", "https://nvd.nist.gov/developers/request-an-api-key" },
         { "source", "https://github.com/muntasirjoarder/tidyshield" }, { "releases", "https://github.com/muntasirjoarder/tidyshield/releases" }, { "issues", "https://github.com/muntasirjoarder/tidyshield/issues" } };
+    // {0} = the text, {1} = the link. Same rule for sharing: the page picks a site by name, and only the person presses Post there
+    static readonly Dictionary<string, string> Sites = new Dictionary<string, string> {
+        { "whatsapp", "https://wa.me/?text={0}%0A{1}" }, { "facebook", "https://www.facebook.com/sharer/sharer.php?u={1}" }, { "x", "https://x.com/intent/post?text={0}%0A{1}" }, { "reddit", "https://www.reddit.com/submit?url={1}&title={0}" } };
     readonly WebView2 web = new WebView2 { Dock = DockStyle.Fill, DefaultBackgroundColor = Color.FromArgb(13, 68, 81) };
     Engine running; bool closing;
 
@@ -300,6 +307,9 @@ class MainForm : Form
                 case "reveal": Reveal((string)a["path"]); Post(id, "result", Ok(true, "")); break;
                 case "report": Post(id, "result", Report((string)a["file"])); break;
                 case "saveFile": Post(id, "result", SaveFile((string)a["name"], (string)a["text"])); break;
+                case "share": Post(id, "result", Share((string)a["site"], (string)a["text"])); break;
+                case "copy": Clipboard.SetText((string)a["text"]); Post(id, "result", Ok(true, "")); break;
+                case "savePicture": Post(id, "result", SavePicture((string)a["png"])); break;
                 default: throw new ArgumentException("Unknown request");
             }
         }
@@ -334,6 +344,19 @@ class MainForm : Form
     {
         using (SaveFileDialog d = new SaveFileDialog { FileName = name, Filter = "Text file|*.txt", DefaultExt = "txt", InitialDirectory = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments) })
         { if (d.ShowDialog(this) != DialogResult.OK) return Ok(false, ""); File.WriteAllText(d.FileName, text, new UTF8Encoding(true)); return Ok(true, ""); }
+    }
+    static object Share(string site, string text)
+    {
+        string link = Pages["source"], url = string.Format(Sites[site], Uri.EscapeDataString(text.Replace(link, "").Trim()), Uri.EscapeDataString(link));
+        if (url.Length > 2000) return Ok(false, "The text is too long to send this way. Make it shorter, or use Copy text.");   // Windows opens addresses of up to 2083 characters
+        if (site == "facebook") Clipboard.SetText(text);   // Facebook takes only the link
+        Program.OpenAsUser("\"" + url + "\""); return Ok(true, "");
+    }
+    object SavePicture(string png)
+    {
+        byte[] b = Convert.FromBase64String(png); if (b.Length < 8 || b[0] != 0x89 || b[1] != 'P' || b[2] != 'N' || b[3] != 'G') return Ok(false, "That is not a picture.");
+        using (SaveFileDialog d = new SaveFileDialog { FileName = "TidyShield.png", Filter = "Picture|*.png", DefaultExt = "png", InitialDirectory = Environment.GetFolderPath(Environment.SpecialFolder.MyPictures) })
+        { if (d.ShowDialog(this) != DialogResult.OK) return Ok(false, ""); File.WriteAllBytes(d.FileName, b); return Ok(true, ""); }
     }
     protected override void OnFormClosing(FormClosingEventArgs e)
     {
