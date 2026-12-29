@@ -5,7 +5,7 @@ function Invoke-AsUser([string]$CommandLine, [int]$TimeoutSec = 600) {
     $q = $tmp -replace "'", "''"   # user names can contain an apostrophe or accents
     Set-Content -LiteralPath "$tmp.ps1" -Encoding UTF8 -Value "& { $CommandLine } *> '$q.txt'; `"EXIT=`$LASTEXITCODE`" | Add-Content -LiteralPath '$q.txt' -Encoding Unicode"
     $task = 'pss-asuser-' + [guid]::NewGuid().ToString('N').Substring(0, 8)
-    $act = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$tmp.ps1`""
+    $act = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -ExecutionPolicy RemoteSigned -WindowStyle Hidden -File `"$tmp.ps1`""
     $pri = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -LogonType Interactive -RunLevel Limited
     Register-ScheduledTask -TaskName $task -Action $act -Principal $pri -Force | Out-Null
     try {

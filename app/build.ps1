@@ -6,7 +6,7 @@
            by a test tool. Never ship that one.
 .EXAMPLE   .\build.ps1
 #>
-[CmdletBinding()] param([string]$Version = '1.3.1', [switch]$Test)
+[CmdletBinding()] param([string]$Version = '1.3.2', [switch]$Test)
 $ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'
 $repo = Split-Path $PSScriptRoot -Parent; $tools = "$PSScriptRoot\.tools"; $build = "$PSScriptRoot\build"; $wv = "$tools\webview2"
 if ($Version -notmatch '^\d+\.\d+\.\d+$') { throw 'Version must look like 1.2.3' }
@@ -52,7 +52,8 @@ function New-App([string]$Dir, [string[]]$Extra) {
     Copy-Item "$PSScriptRoot\ui\index.html", "$PSScriptRoot\ui\app.css", "$PSScriptRoot\ui\app.js" "$Dir\ui"
     # same layout as the repository: the scripts find each other by relative path
     Copy-Item "$PSScriptRoot\Engine.ps1", "$PSScriptRoot\SecondLook.ps1" "$Dir\tools\app"; Copy-Item "$repo\pc_attack_surface_scan.ps1", "$repo\known-false-alarms.csv" "$Dir\tools"
-    foreach ($k in 'pc-security-scan', 'pc-space-speed') { $to = "$Dir\tools\.claude\skills\$k\scripts"; New-Item -ItemType Directory $to -Force | Out-Null; Copy-Item "$repo\.claude\skills\$k\scripts\*.ps1" $to }
+    foreach ($k in 'pc-security-scan', 'pc-space-speed') { $to = "$Dir\tools\.claude\skills\$k\scripts"; New-Item -ItemType Directory $to -Force | Out-Null; Copy-Item "$repo\.claude\skills\$k\scripts\*.ps1" $to -Exclude Invoke-Scan.ps1, Show-Dashboard.ps1, Get-ScanSummary.ps1 }   # the app does not use these
+    Get-ChildItem $Dir -Recurse -File | Unblock-File   # source downloaded as a ZIP is marked as from the internet, and RemoteSigned refuses such scripts
 }
 New-Item -ItemType Directory $build -Force | Out-Null
 New-Icon "$build\TidyShield.ico"

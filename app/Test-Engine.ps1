@@ -10,8 +10,11 @@ $ErrorActionPreference = 'Stop'; $script:bad = 0
 $dir = Join-Path $env:TEMP "tidyshield-test-$PID"; $data = "$dir\data"; New-Item -ItemType Directory "$data\undo", "$dir\tmp" -Force | Out-Null
 $run = 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run'; $appr = 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run'; $reg = 'HKCU:\Software\TidyShieldTest'; $name = "TidyShieldTest$PID"
 function Invoke-Engine([string]$Cmd, $A = @{}) {
-    $b = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(($A | ConvertTo-Json -Compress)))
-    $o = & "$PSHOME\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $Engine -Cmd $Cmd -ArgsB64 $b -DataDir $data -Exe "$PSHOME\powershell.exe"
+    # started and quoted as TidyShield.cs does: "&" in 5.1 breaks arguments that contain quotes
+    $b = '"' + (($A | ConvertTo-Json -Compress) -replace '(\\*)"', '$1$1\"') + '"'
+    $i = New-Object Diagnostics.ProcessStartInfo "$PSHOME\powershell.exe", "-NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File `"$Engine`" -Cmd $Cmd -ArgsJson $b -DataDir `"$data`" -Exe `"$PSHOME\powershell.exe`""
+    $i.UseShellExecute = $false; $i.RedirectStandardOutput = $true; $i.StandardOutputEncoding = [Text.Encoding]::UTF8
+    $p = [Diagnostics.Process]::Start($i); $o = $p.StandardOutput.ReadToEnd() -split '\r?\n'; $p.WaitForExit()
     $r = @($o | Where-Object { $_ -like '@@R *' }); if ($r.Count -ne 1) { throw "$Cmd gave $($r.Count) results: $o" }; $r[0].Substring(4) | ConvertFrom-Json
 }
 function Test-That([string]$What, [bool]$Ok, $Info) { if ($Ok) { "ok    $What" } else { $script:bad++; "FAIL  $What  $($Info | ConvertTo-Json -Compress)" } }
@@ -21,6 +24,7 @@ try {
     Save scan @{ items = @(); report = 'AttackSurface-X-new.html'; signs = @(@{ fp = 'mine'; path = $exe }, @{ fp = 'win'; path = "$env:SystemRoot\System32\notepad.exe" }) }
     foreach ($c in @('Fix', 'Nope'), @('Fix', 'Llmnr; calc'), @('Undo', 'StaleFirewall'), @('Update', 'update:Not.InScan'), @('Uninstall', 'uninstall:Not in scan'), @('Clean', 'space:Nope'), @('StartOff', 'boot:0'), @('Block', 'unknown'), @('Block', 'win'), @('Unblock', 'mine'), @('Schedule', ''), @('Nope', '')) {
         $r = Invoke-Engine $c[0] @{ id = $c[1] }; Test-That "refuses $($c -join ' ')" (-not $r.ok -and $r.text) $r }
+    $odd = 'a "b" \"c\\ $(calc) `x; -Cmd Scan ' + [char]0xE9 + [char]0x639; $r = Invoke-Engine Fix @{ id = $odd }; Test-That 'odd text arrives unchanged, as data' ($r.text -ceq "Unknown setting: $odd") $r
     $r = Invoke-Engine Move @{ id = 'space:ollama'; to = $env:SystemDrive }; Test-That 'refuses to move onto the Windows drive' (-not $r.ok) $r
 
     $r = Invoke-Engine Block @{ id = 'mine' }; Test-That 'block moves the file away' ($r.ok -and -not (Test-Path -LiteralPath $exe)) $r

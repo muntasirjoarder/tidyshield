@@ -4,17 +4,17 @@
              read-only:  Scan  Space  Speed
              changes:    Backup  Fix  Undo  Update  Clean  Move  StartOff  StartOn  Net  Block  Unblock
                          DeepScan  Restart  Schedule  Prune
-           Arguments arrive as base64 JSON, so no value is ever part of a command line. Every id is checked against the
+           Arguments arrive as one JSON text, which is only ever read as data. Every id is checked against the
            last scan or the called script's own list. Progress lines start with @@P, the one result line with @@R;
            anything else is log text. Data (reports, undo records) lives in -DataDir, which only admins can write.
 #>
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$Cmd, [string]$ArgsB64, [Parameter(Mandatory)][string]$DataDir, [string]$Exe)
+param([Parameter(Mandatory)][string]$Cmd, [string]$ArgsJson, [Parameter(Mandatory)][string]$DataDir, [string]$Exe)
 $ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 $Root = Split-Path $PSScriptRoot -Parent
 $Sec = Join-Path $Root '.claude\skills\pc-security-scan\scripts'; $Spc = Join-Path $Root '.claude\skills\pc-space-speed\scripts'
-$A = if ($ArgsB64) { [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($ArgsB64)) | ConvertFrom-Json } else { [pscustomobject]@{} }
+$A = if ($ArgsJson) { $ArgsJson | ConvertFrom-Json } else { [pscustomobject]@{} }
 $Id = "$($A.id)"
 $OutDir = Join-Path $DataDir 'reports'; $UndoDir = Join-Path $DataDir 'undo'; $JailDir = Join-Path $DataDir 'quarantine'
 foreach ($d in $OutDir, $UndoDir, $JailDir) { if (-not (Test-Path -LiteralPath $d)) { New-Item -ItemType Directory -Path $d -Force | Out-Null } }
@@ -302,7 +302,7 @@ try {
         'Scan' {
             $t0 = Get-Date; Write-Step 1 'Getting ready'
             if (-not $env:NVD_API_KEY) { $env:NVD_API_KEY = [Environment]::GetEnvironmentVariable('NVD_API_KEY', 'User') }
-            $p = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $Root 'pc_attack_surface_scan.ps1'), '-OutDir', $OutDir, '-NoOpen'); if (-not $A.online) { $p += '-SkipCveLookup' }
+            $p = @('-NoProfile', '-ExecutionPolicy', 'RemoteSigned', '-File', (Join-Path $Root 'pc_attack_surface_scan.ps1'), '-OutDir', $OutDir, '-NoOpen'); if (-not $A.online) { $p += '-SkipCveLookup' }
             # Windows keeps logs of the version before an app update: keep those scripts, to recognise them. DataDir is admin-only
             $own = Join-Path $DataDir 'own'; if (-not (Test-Path -LiteralPath $own)) { New-Item -ItemType Directory $own | Out-Null }; $p += '-OwnDir', $own
             foreach ($f in Get-ChildItem -LiteralPath $Root -Recurse -Filter *.ps1 -File) { $c = Join-Path $own ((Get-FileHash -LiteralPath $f.FullName).Hash.Substring(0, 24) + '.ps1'); Copy-Item -LiteralPath $f.FullName $c -Force; (Get-Item -LiteralPath $c).LastWriteTime = $t0 }
